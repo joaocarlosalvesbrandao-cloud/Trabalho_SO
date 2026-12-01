@@ -12,16 +12,15 @@
 
 volatile sig_atomic_t terminar = 0;
 
-void trata_sinal(int sig, siginfo_t *info, void *contexto){ 
+void trata_sinal(int sig){ 
         terminar = 1;
 }
 
 int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "-m" ou "-p"
 
-        char msg[100];
-        char buf[100];
-        int max_estafetas; // Variável para guardar o numero de estafetas
-        int prazo_aceita;
+        char msg[TAM_LINHA];
+        char buf[TAM_LINHA];
+        Config cfg;
 
         Stats estatisticas = {0,0,0,0,0,0.0}; // Inicializar a estrutura tudo a 0
 
@@ -29,44 +28,41 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
 
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));
-        sa.sa_sigaction=trata_sinal;
-        sa.sa_flags=SA_SIGINFO;
+        sa.sa_handler=trata_sinal;
+        sa.sa_flags=0;
         sigaction(SIGINT, &sa, NULL);
         sigaction(SIGTERM, &sa, NULL); //para kill pid
 
         signal(SIGPIPE, SIG_IGN); //ignorar sinais do pipe
 
-        if (access(FICHEIRO_TMP, F_OK) == 0){
-		printf("A central já está em execucao\n");
-		exit(0);
-	}
+        char *central_pipe = getenv("CENTRAL_PIPE");
+        if(central_pipe==NULL){
+                printf("Erro: a variável de ambiente CENTRAL_PIPE não está definida \n");
+                exit(1);
+        }
 
-        int f = open(FICHEIRO_TMP, O_CREAT | O_RDWR, 0666);
+        int f = open(FICHEIRO_TMP, O_CREAT | O_EXCL | O_RDWR, 0666);
         if(f == -1){
-                printf("Erro na criação do ficheiro temporário\n");
+                if (errno == EEXIST)
+                        printf("A central já está em execução\n");
+                else
+                        perror("Erro na criação do ficheiro temporário");
                 exit(1);
         }
         close(f);
 
+        char *s;
 
-        char *estafetas_temp = getenv("MAXESTAFETAS"); // "Capturar" o valor da variávle com o nome "MAXESTAFETAS" que está em memória
-        char *prazo_temp = getenv("PRAZOACEITA"); // ----------- Igual ao de cima ------------
+        s = getenv("MAXESTAFETAS");
+        cfg.max_estafetas = s ? atoi(s) : DEF_MAXESTAFETAS;
 
-        if (estafetas_temp != NULL) {
-                max_estafetas = atoi(estafetas_temp); // Se o valor que "capturou" for != NULL, converte o char para int, com a funçao atoi
-        }
+        s = getenv("PRAZOACEITA");
+        cfg.prazo_aceita = s ? atoi(s) : DEF_PRAZOACEITA;
 
-        else {
-                max_estafetas = DEF_MAXESTAFETAS; // Senão (estafetas_temp == NULL), usa o valor definido por default, guardado no central.h
-        }
+        s = getenv("BINDIR");
+        cfg.bindir = s ? s : DEF_BINDIR;
 
-        if (prazo_temp != NULL) {
-                prazo_aceita = atoi(prazo_temp);
-        }
 
-        else {
-                prazo_aceita = DEF_PRAZOACEITA;
-        }
 
         int opt;
         while ((opt = getopt(argc, argv, "m:p:")) != -1) { // getopt vai ler o que foi inserido no comando, neste caso ao iniciar o program "./central -p .... -m ....""
@@ -74,15 +70,12 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                                                            // guardando isso na variavel optarg (variável default e automática da biblioteca "unistd.h")
                                                            // A função getopt retorna a propria letra que leu se correr bem, quando acaba de ter tudo, devolve -1
                 if (opt == 'm'){
-                        max_estafetas = atoi(optarg); // Converte o valor que leu em string e guarda na respetiva variavel
-                        if (max_estafetas == 0)
-                                max_estafetas = DEF_MAXESTAFETAS;
+                        cfg.max_estafetas = atoi(optarg); // Converte o valor que leu em string e guarda na respetiva variavel
                 }
 
                 if (opt == 'p') {
-                        prazo_aceita = atoi(optarg);
-                        if (prazo_aceita == 0)
-                                prazo_aceita = DEF_PRAZOACEITA;
+                        cfg.prazo_aceita = atoi(optarg);
+
                 }
         }
 
@@ -103,7 +96,7 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                 exit(1);
         }
 
-        int retproc;
+        int retproc = 0;
         pid_t pid = fork();
         if(pid == -1){
                 perror("erro no fork");
@@ -116,19 +109,8 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                 exit(1);
         }
 
-        char *bindir_temp = getenv("BINDIR"); // Guarda o valor da variavel ambiente "BINDIR", caso nao encontre nada, retorna NULL
-        char caminho_tarifador[200];
-
-        if (bindir_temp != NULL) {
-                // Se a variável existir, junta o caminho com "/tarifador" (ex: /home/joao/tarifador)
-                snprintf(caminho_tarifador, sizeof(caminho_tarifador), "%s/tarifador", bindir_temp);
-        } 
-        
-        else {
-                // Se não existir, assume que está na mesma pasta do central
-                snprintf(caminho_tarifador, sizeof(caminho_tarifador), "./tarifador");
-        }
-        
+        char caminho_tarifador[TAM_CAMINHO];
+        snprintf(caminho_tarifador, sizeof(caminho_tarifador), "%s/%s", cfg.bindir, NOME_TARIFADOR);
         if(pid ==0){
                 //filho
                 signal(SIGINT, SIG_IGN); //Ignorar o ctr c no tarifador
@@ -192,34 +174,38 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
 
                 // Comandos ainda não existentes 
                 else if (strcasecmp(comando, "estafetas") == 0 ||
-                        strcasecmp(comando, "pedidos") == 0 ||
-                        strcasecmp(comando, "prazo") == 0) {
+                                strcasecmp(comando, "pedidos") == 0){
                                 printf("O comando '%s' ainda não existe\n", comando);
+                }
+                else if(strcasecmp(comando, "prazo")==0){
+                        int n;
+                        if(sscanf(msg, "%*s %d", &n) != 1 || n<=0)
+                                printf("Uso correto: prazo (n>0)\n");
+                        else{
+                                cfg.prazo_aceita = n;
+                                printf("Prazo de aceitação: %d segundos\n", n);
+                        }
                 }
 
                 else if (strcasecmp(comando, "pedido") == 0){
-                        char origem[15];
-                        char destino[15];
-                        float peso;
+                        char origem[TAM_NOME+1];
+                        char destino[TAM_NOME+1];
+                        double peso;
 
                         // Se conseguir ler os 3 elementos corretamente, o formato está correto
-                        if ((sscanf(msg, "%*s %16s %16s %f", origem, destino, &peso) != 3) || peso <= 0 || strlen(origem) > 15 || strlen(destino) > 15) { // Entra no if se o sscanf ler algo diferente do que está a espera
-                                // %*s -> serve para ignorar a primeira palavra
-                                
-                                if (strlen(origem) > 15 || strlen(destino) > 15) { 
-                                        printf("\nInsira uma origem/destino com até 15 caracteres\n");
-                                        continue;
-                                }
-                                else {
-                                        printf("Erro: Formato inválido!\n");
-                                        printf("Uso correto: <origem> <destino> <peso>(ex: Lisboa Porto 15.5)\n\n");
-                                        continue; // Ignora o resto do código e volta ao início do ciclo
-                                }
+                        if (sscanf(msg, "%*s %16s %16s %lf", origem, destino, &peso) != 3 || peso <= 0) {
+                                printf("Erro: formato inválido!\n");
+                                printf("Uso correto: pedido <origem> <destino> <peso> (ex: pedido Lisboa Porto 15.5)\n");
+                                continue;
                         }
-                        
+                        if (strlen(origem) > 15 || strlen(destino) > 15) {
+                                printf("Insira uma origem/destino com até 15 caracteres\n");
+                                continue;
+                        }
+
                         estatisticas.recebidos++; // Incrementa o numero do pedido
 
-                        char msg_tarifador[50];
+                        char msg_tarifador[TAM_LINHA];
                         // Isto serve para criar uma string nova com o que o sscanf leu, ou seja, apenas a origem, destino e peso
                         snprintf(msg_tarifador, sizeof(msg_tarifador), "%s %s %.2f\n", origem, destino, peso); // FUnciona como o printf, só que guarda o valor numa variavel
 
