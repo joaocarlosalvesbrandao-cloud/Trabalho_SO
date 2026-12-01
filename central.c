@@ -12,7 +12,7 @@
 
 volatile sig_atomic_t terminar = 0;
 
-void trata_sinal(int sig, siginfo_t *info, void *contexto){ //para que serve o 3 argumendo?
+void trata_sinal(int sig, siginfo_t *info, void *contexto){ 
         terminar = 1;
 }
 
