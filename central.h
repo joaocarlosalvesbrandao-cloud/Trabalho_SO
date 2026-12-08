@@ -3,6 +3,7 @@
 
 #include "comum.h"
 #include <time.h>
+#include <pthread.h>
 
 #define DEF_MAXESTAFETAS 10
 #define DEF_PRAZOACEITA  30
@@ -36,7 +37,8 @@ typedef struct
     int entregas;
     double ganhos;
     int id_pedido;
-    int fd_cmd, fd_resp;
+    char pipe[TAM_PIPE]; //NOME DO PIPE DO ESTAFETA
+    int fd; //PIPE ABERTO PARA ESCRITA
 } Estafeta;
 
 typedef struct 
@@ -49,6 +51,18 @@ typedef struct
     time_t fim_prazo;
     int estafeta; //índice em est[, se em curso]
 } Pedido;
+
+typedef struct
+{
+    Config cfg;
+    Stats estatisticas;
+    Estafeta est[LIMITE_ESTAFETAS];
+    int pipe_c2t[2];                //central -> tarifador
+    int pipe_t2c[2];                //traifador-> central
+    int fd_central; //0_RDWR
+    int trinco; //0 continua e 1 termina
+    pthread_mutex_t *mutex; 
+} TDADOS;
 
 
 

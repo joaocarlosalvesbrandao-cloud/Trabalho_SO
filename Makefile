@@ -1,8 +1,11 @@
-all: central
+all: central estafeta
 
 central: central.c central.h comum.h
-	gcc central.c -o central
+	gcc central.c -o central -pthread
+
+estafeta: estafeta.c estafeta.h comum.h
+	gcc estafeta.c -o estafeta
 
 clean:
-	rm -f central
+	rm -f central estafeta
 

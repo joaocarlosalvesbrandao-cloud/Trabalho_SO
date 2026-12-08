@@ -40,6 +40,7 @@
 #define TIPO_ANUNCIO     "anuncio"      /* central  -> estafeta */
 #define TIPO_TEXTO       "texto"
 #define TIPO_ENCERRA     "encerra"
+#define TIPO_RECUSADO    "recusado" 
 
 /* Todas as structs começam por char tipo[TAM_TIPO] */
 typedef struct {                /* formato OBRIGATÓRIO (4.1) */
@@ -48,14 +49,14 @@ typedef struct {                /* formato OBRIGATÓRIO (4.1) */
 } MsgPedido;
 
 typedef struct {
-    char  tipo[TAM_TIPO];
+    char  tipo[TAM_TIPO];   //RegistoEsta
     char  username[TAM_USERNAME];
-    char  pipe_cmd[TAM_PIPE];   /* estafeta -> central */
-    char  pipe_resp[TAM_PIPE];  /* central  -> estafeta */
+    char  pipe[TAM_PIPE];   //onde o estafeta recebe as mensagens da central
 } MsgRegistoEst;
 
-typedef struct {                //aceita / entregue / estado / ganhos / sai xx
+typedef struct {                //aceita / entregue / estado / ganhos / sai
     char tipo[TAM_TIPO];
+    char pipe[TAM_PIPE];    //quem eviou
     int  id;             //só usado em "aceita" 
 } MsgComando;
 

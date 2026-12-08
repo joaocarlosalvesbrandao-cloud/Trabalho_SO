@@ -1,3 +1,5 @@
+#include "central.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -6,23 +8,208 @@
 #include <sys/wait.h>
 #include <signal.h>  
 #include <errno.h>
-
-#include "central.h"
-
+#include <sys/stat.h>
+#include <pthread.h>
 
 volatile sig_atomic_t terminar = 0;
 
+
 void trata_sinal(int sig){ 
         terminar = 1;
+}
+int tarifa(TDADOS *pdados, char *origem, char *destino, double peso, char *reposta, int tam){
+        char msg_tarifador[TAM_LINHA];
+        snprintf(msg_tarifador, sizeof(msg_tarifador),"%s %s %.2f\n", origem, destino, peso);
+
+        pthread_mutex_lock(pdados->mutex);
+
+        if(write(pdados->pipe_c2t[1], msg_tarifador, strlen(msg_tarifador))==-1){
+                pthread_mutex_unlock(pdados->mutex);
+                perror("Erro na escrita para o tarifador");
+                return -1; 
+        }
+
+        int n = read(pdados->pipe_t2c[0], reposta, tam-1);
+
+        pthread_mutex_unlock(pdados->mutex);
+
+        if(n==-1){
+                perror("Erro na leitura do tarifador");
+                return -1;
+        }
+        if(n==0){
+                printf("O tarifador terminou \n");
+                return -1;
+        }
+        reposta[n]='\0';
+        return 0;
+};
+
+void envia_estafeta(TDADOS *pdados, int i, char *tipo, char *texto){
+        MsgTexto m; 
+        memset(&m, 0, sizeof(m));
+        strcpy(m.tipo, tipo);
+        snprintf(m.texto, sizeof(m.texto), "%s", texto);
+        if(write(pdados->est[i].fd, &m, sizeof(m))==-1){
+                printf("\nEstafeta %s desapareceu\n", pdados->est[i].username);
+                close(pdados->est[i].fd);
+                unlink(pdados->est[i].pipe);
+                pdados->est[i].usado =0;
+        }
+};
+
+void trata_pedido(TDADOS *pdados, MsgPedido *pedido){
+        int id;
+        char origem[TAM_NOME+1];
+        char destino[TAM_NOME+1];
+        double peso;
+        char reposta[TAM_LINHA];
+
+        pedido->corpo[TAM_CORPO-1]= '\0';
+
+        if(sscanf(pedido->corpo, "%d %16s %16s %lf", &id, origem, destino, &peso) !=4){
+                printf("\n Pedido com formato inválido: %s\n", pedido->corpo);
+                return;
+        }
+        if(tarifa(pdados, origem, destino, peso,reposta, sizeof(reposta))==-1)
+                return;
+
+        pthread_mutex_lock(pdados->mutex);
+        pdados->estatisticas.recebidos++;
+        pthread_mutex_unlock(pdados->mutex);
+
+        printf("\n Pedido %d recebido e tarifado: %s -> %s, %.2f kg -> %s", id, origem, destino, peso, reposta);
+
+};
+void trata_comando(TDADOS *pdados, MsgComando *c) {
+        pthread_mutex_lock(pdados->mutex);
+
+        int i = -1;
+        for (int k = 0; k < LIMITE_ESTAFETAS; k++)
+                if (pdados->est[k].usado && strcmp(pdados->est[k].pipe, c->pipe) == 0)
+                        i = k;
+
+        if (i == -1) {
+                printf("\nComando '%s' de um estafeta desconhecido\n", c->tipo);
+        }
+        else if (strcmp(c->tipo, TIPO_SAI) == 0) {
+                printf("\nEstafeta %s saiu\n", pdados->est[i].username);
+                close(pdados->est[i].fd);
+                pdados->est[i].usado = 0;
+        }
+        else {
+                char texto[TAM_TEXTO];
+                snprintf(texto, sizeof(texto), "O comando '%s' ainda não existe", c->tipo);
+                envia_estafeta(pdados, i, TIPO_TEXTO, texto);
+        }
+
+        pthread_mutex_unlock(pdados->mutex);
+}
+
+void regista_estafeta(TDADOS *pdados, MsgRegistoEst *registo){
+        int fd = open(registo->pipe, O_WRONLY);
+        if(fd==-1){
+                perror("Erro ao abrir o pipe do estafeta");
+                return;               
+        }
+
+        pthread_mutex_lock(pdados->mutex);
+
+        int ligados=0, pos=-1, repetido =0;
+        for(int i = 0; i<LIMITE_ESTAFETAS; i++){
+                if(pdados->est[i].usado){
+                        ligados++;
+                        if(strcmp(pdados->est[i].username, registo->username)==0)
+                                repetido = 1;
+  
+                }
+                else if(pos==-1)
+                        pos=i; //primeira posição
+        }
+        if(repetido || ligados >= pdados->cfg.max_estafetas || pos==-1){
+                //estafeta recusado
+                MsgTexto resp;
+                memset(&resp, 0,sizeof(resp));
+                strcpy(resp.tipo, TIPO_RECUSADO);
+                if(repetido)
+                      strcpy(resp.texto, "Já existe um estafeta com esse nome");
+                else
+                        strcpy(resp.texto, "Foi atingido o número máximo de estafetas");
+                write(fd, &resp, sizeof(resp));
+                close(fd);
+                printf("\nRegisto de %s recusado: %s\n", registo->username, resp.texto);
+
+        }
+        else{
+                //estafeta aceite
+                Estafeta *e = &pdados->est[pos];     // atalho para não repetir pdados->est[pos]
+                e->usado = 1;
+                strcpy(e->username, registo->username);
+                strcpy(e->pipe, registo->pipe);
+                e->fd = fd;
+                e->livre = 1;
+                e->entregas = 0;
+                e->ganhos = 0;
+                e->id_pedido = -1;
+                printf("\nEstafeta %s entrou\n", registo->username);
+                envia_estafeta(pdados, pos, TIPO_TEXTO, "Registo aceite. Bem-vindo!");
+        }
+        pthread_mutex_unlock(pdados->mutex);                
+
+};
+
+
+void *le_central_pipe(void *dados){
+        //ciclo de read do central_pipe
+        TDADOS *pdados= (TDADOS *)dados;
+
+        char tipo[TAM_TIPO];
+        do
+        {
+                if (read(pdados->fd_central, tipo, TAM_TIPO) != TAM_TIPO) {
+                        printf("\nErro na leitura do CENTRAL_PIPE\n");
+                        break;
+                }
+                tipo[TAM_TIPO-1] = '\0'; //garante o \0 antes do strcmp
+
+                if(strcmp(tipo, TIPO_ENCERRA) == 0){//escrito pela central
+                        pdados->trinco = 1;
+                } 
+
+                else if(strcmp(tipo, TIPO_PEDIDO)==0){
+                        MsgPedido pedido;
+                        strcpy(pedido.tipo, tipo);
+                        read(pdados->fd_central, (char*)&pedido + TAM_TIPO, sizeof(pedido) -TAM_TIPO);
+                        trata_pedido(pdados, &pedido);
+                }
+                else if(strcmp(tipo, TIPO_REGISTO)==0){
+                        MsgRegistoEst registo;
+                        strcpy(registo.tipo, tipo);
+                        read(pdados->fd_central, (char*)&registo + TAM_TIPO, sizeof(registo) -TAM_TIPO);
+                        regista_estafeta(pdados,&registo);
+                }
+                else if(strcmp(tipo, TIPO_ACEITA)==0 || strcmp(tipo, TIPO_ENTREGUE)==0 || strcmp(tipo, TIPO_ESTADO)==0 || strcmp(tipo, TIPO_GANHOS)==0 || strcmp(tipo, TIPO_SAI)==0){
+                        MsgComando comando;
+                        strcpy(comando.tipo, tipo);
+                        read(pdados->fd_central, (char*)&comando + TAM_TIPO, sizeof(comando) -TAM_TIPO);
+                        trata_comando(pdados,&comando);
+                }
+                else
+                        printf("\n Mensagem de tipo desconhecido: %s\n", tipo);
+                
+        }
+        while(pdados->trinco == 0);
+        pthread_exit(NULL);
 }
 
 int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "-m" ou "-p"
 
         char msg[TAM_LINHA];
         char buf[TAM_LINHA];
-        Config cfg;
 
-        Stats estatisticas = {0,0,0,0,0,0.0}; // Inicializar a estrutura tudo a 0
+        TDADOS dados;
+        memset(&dados, 0, sizeof(dados)); //iniciar tudo a 0
+
 
         setbuf(stdout, NULL);
 
@@ -54,13 +241,13 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
         char *s;
 
         s = getenv("MAXESTAFETAS");
-        cfg.max_estafetas = s ? atoi(s) : DEF_MAXESTAFETAS;
+        dados.cfg.max_estafetas = s ? atoi(s) : DEF_MAXESTAFETAS;
 
         s = getenv("PRAZOACEITA");
-        cfg.prazo_aceita = s ? atoi(s) : DEF_PRAZOACEITA;
+        dados.cfg.prazo_aceita = s ? atoi(s) : DEF_PRAZOACEITA;
 
         s = getenv("BINDIR");
-        cfg.bindir = s ? s : DEF_BINDIR;
+        dados.cfg.bindir = s ? s : DEF_BINDIR;
 
 
 
@@ -70,28 +257,43 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                                                            // guardando isso na variavel optarg (variável default e automática da biblioteca "unistd.h")
                                                            // A função getopt retorna a propria letra que leu se correr bem, quando acaba de ter tudo, devolve -1
                 if (opt == 'm'){
-                        cfg.max_estafetas = atoi(optarg); // Converte o valor que leu em string e guarda na respetiva variavel
+                        dados.cfg.max_estafetas = atoi(optarg); // Converte o valor que leu em string e guarda na respetiva variavel
                 }
 
                 if (opt == 'p') {
-                        cfg.prazo_aceita = atoi(optarg);
+                        dados.cfg.prazo_aceita = atoi(optarg);
 
                 }
         }
 
-
-        int pipe_c2t[2]; // Criar array para guardar a entrada/saida do tunel, [0] saída, [1] entrada
-        int pipe_t2c[2]; // ------- Igual ao de cima -------
-
-        if (pipe(pipe_c2t) == -1) { // pipe(.....), cria o pipe (central -> tarifador)
-                perror("Erro ao criar o pipe para o tarifador");
+        //Namedpipe da central
+        if(mkfifo(central_pipe, 0666)==-1 && errno != EEXIST){
+                perror("Erro a criar named pipe da central");
                 unlink(FICHEIRO_TMP);
                 exit(1);
         }
-        if (pipe(pipe_t2c)== -1) { // pipe(....), cria o pipe (tarifador -> central)
+        dados.fd_central = open(central_pipe, O_RDWR); //não bloqueante
+        if(dados.fd_central==-1){
+                perror("Erro abrir o named pipe da central");
+                unlink(central_pipe);
+                unlink(FICHEIRO_TMP);
+                exit(1);
+        }
+
+
+        if (pipe(dados.pipe_c2t) == -1) { // pipe(.....), cria o pipe (central -> tarifador)
+                perror("Erro ao criar o pipe para o tarifador");
+                close(dados.fd_central);
+                unlink(central_pipe);
+                unlink(FICHEIRO_TMP);
+                exit(1);
+        }
+        if (pipe(dados.pipe_t2c)== -1) { // pipe(....), cria o pipe (tarifador -> central)
                 perror("Erro ao criar o pipe de rececao do tarifador");
-                close(pipe_c2t[0]);
-                close(pipe_c2t[1]);
+                close(dados.pipe_c2t[0]);
+                close(dados.pipe_c2t[1]);
+                close(dados.fd_central);
+                unlink(central_pipe);
                 unlink(FICHEIRO_TMP);
                 exit(1);
         }
@@ -100,42 +302,48 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
         pid_t pid = fork();
         if(pid == -1){
                 perror("erro no fork");
-                close(pipe_c2t[0]);
-                close(pipe_c2t[1]);
+                close(dados.pipe_c2t[0]);
+                close(dados.pipe_c2t[1]);
 
-                close(pipe_t2c[0]);
-                close(pipe_t2c[1]);
+                close(dados.pipe_t2c[0]);
+                close(dados.pipe_t2c[1]);
+
+                close(dados.fd_central);
+                unlink(central_pipe);
                 unlink(FICHEIRO_TMP);
                 exit(1);
         }
 
         char caminho_tarifador[TAM_CAMINHO];
-        snprintf(caminho_tarifador, sizeof(caminho_tarifador), "%s/%s", cfg.bindir, NOME_TARIFADOR);
+        snprintf(caminho_tarifador, sizeof(caminho_tarifador), "%s/%s", dados.cfg.bindir, NOME_TARIFADOR);
         if(pid ==0){
                 //filho
                 signal(SIGINT, SIG_IGN); //Ignorar o ctr c no tarifador
 
                 signal(SIGPIPE, SIG_DFL);
+                close(dados.fd_central);
 
                 //substituição Stdin
                 close(0);
-                dup(pipe_c2t[0]);
-                close(pipe_c2t[0]);
-                close(pipe_c2t[1]);
+                dup(dados.pipe_c2t[0]);
+                close(dados.pipe_c2t[0]);
+                close(dados.pipe_c2t[1]);
+                
 
                 //substituição Stdout
                 close(1);
-                dup(pipe_t2c[1]);
-                close(pipe_t2c[0]);
-                close(pipe_t2c[1]);
+                dup(dados.pipe_t2c[1]);
+                close(dados.pipe_t2c[0]);
+                close(dados.pipe_t2c[1]);
 
+          
                 execl(caminho_tarifador, "tarifador", NULL);
                 perror("erro no exec do tarifador");
                 exit(1);
         }
         //Fechar os pipes criados para o filho
-        close(pipe_c2t[0]); //fechar porque o pai não vai ler
-        close(pipe_t2c[1]); //Fechar porque o pai não vai escrever
+        close(dados.pipe_c2t[0]); //fechar porque o pai não vai ler
+        close(dados.pipe_t2c[1]); //Fechar porque o pai não vai escrever
 
         //Num pipe
         /*
@@ -143,6 +351,24 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                 [1] é a ponta de escrita
                 //mas como criamos os 
         */
+        //bloquear os sinais SIGINT e SIGTERM para a thread que irá receber as mensagens do namepipeCentral 
+        sigset_t sinais;
+        sigemptyset(&sinais);
+        sigaddset(&sinais, SIGINT);
+        sigaddset(&sinais, SIGTERM);
+        pthread_sigmask(SIG_BLOCK, &sinais, NULL); //herdar o bloqueio de sinais
+        pthread_mutex_t mutex;
+        pthread_mutex_init(&mutex, NULL);
+        dados.mutex = &mutex;
+        
+        pthread_t thread_pipe;//identificador unico da thread
+
+        int thread_ok = (pthread_create(&thread_pipe, NULL, le_central_pipe, &dados)==0);
+        pthread_sigmask(SIG_UNBLOCK, &sinais, NULL); //a thread principal volta a receber sinais
+        if(!thread_ok){
+                printf("Erro ao criar a thread do Central_pipe\n");
+                terminar = 1; //encerramento da thread
+        }       
 
         while (!terminar)
         {
@@ -162,13 +388,15 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                         break;
                 }
                 else if (strcasecmp(comando, "stats")==0) {
+                        pthread_mutex_lock(dados.mutex);
                         printf("Estatísticas:\n");
-                        printf("Encomendas recebidas: %d\n", estatisticas.recebidos);
-                        printf("Encomendas atribuídas: %d\n", estatisticas.atribuidos);
-                        printf("Encomendas concluídas: %d\n", estatisticas.concluidos);
-                        printf("Encomendas expiradas: %d\n", estatisticas.expirados);
-                        printf("Encomendas perdidas: %d\n", estatisticas.perdidos);
-                        printf("Valor total das encomendas: %.2f\n", estatisticas.valor_concluidos);
+                        printf("Encomendas recebidas: %d\n", dados.estatisticas.recebidos);
+                        printf("Encomendas atribuídas: %d\n", dados.estatisticas.atribuidos);
+                        printf("Encomendas concluídas: %d\n", dados.estatisticas.concluidos);
+                        printf("Encomendas expiradas: %d\n", dados.estatisticas.expirados);
+                        printf("Encomendas perdidas: %d\n", dados.estatisticas.perdidos);
+                        printf("Valor total das encomendas: %.2f\n", dados.estatisticas.valor_concluidos);
+                        pthread_mutex_unlock(dados.mutex);
                 }
 
 
@@ -182,7 +410,7 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                         if(sscanf(msg, "%*s %d", &n) != 1 || n<=0)
                                 printf("Uso correto: prazo (n>0)\n");
                         else{
-                                cfg.prazo_aceita = n;
+                                dados.cfg.prazo_aceita = n;
                                 printf("Prazo de aceitação: %d segundos\n", n);
                         }
                 }
@@ -202,29 +430,13 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                                 printf("Insira uma origem/destino com até 15 caracteres\n");
                                 continue;
                         }
+                        
 
-                        estatisticas.recebidos++; // Incrementa o numero do pedido
-
-                        char msg_tarifador[TAM_LINHA];
-                        // Isto serve para criar uma string nova com o que o sscanf leu, ou seja, apenas a origem, destino e peso
-                        snprintf(msg_tarifador, sizeof(msg_tarifador), "%s %s %.2f\n", origem, destino, peso); // FUnciona como o printf, só que guarda o valor numa variavel
-
-                        if(write(pipe_c2t[1], msg_tarifador, strlen(msg_tarifador))==-1){
-                                perror("errro na escrita para o stdin tarifador");
+                        if(tarifa(&dados, origem, destino, peso, buf, sizeof(buf))==-1)
                                 break;
-                        }
-
-                        int n = read(pipe_t2c[0], buf, sizeof(buf)-1); //sizeof(buf)-1 para ter espaço para o \0
-
-                        if(n == -1){
-                                perror("errro na leitura stdout tarifador");
-                                break;
-                        }
-                        if(n == 0){
-                                printf("O tarifador terminou\n");
-                                break;
-                        }
-                        buf[n]='\0';
+                        pthread_mutex_lock(dados.mutex);
+                        dados.estatisticas.recebidos++; // Incrementa o numero do pedido
+                        pthread_mutex_unlock(dados.mutex);
                         printf("Recebi: %s\n", buf);
 
                 }
@@ -236,7 +448,28 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
         if(terminar)
                 printf("\nSinal recebido: a encerrar a central\n");
 
-        close(pipe_c2t[1]);
+        if (thread_ok) {
+                char tipo[TAM_TIPO];
+                memset(tipo, 0, sizeof(tipo));
+                strcpy(tipo, TIPO_ENCERRA);
+                write(dados.fd_central, tipo, TAM_TIPO);
+                pthread_join(thread_pipe, NULL);
+        }
+
+        // 2. avisar os estafetas
+        pthread_mutex_lock(dados.mutex);
+        for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
+                if (dados.est[i].usado) {
+                        envia_estafeta(&dados, i, TIPO_ENCERRA, "A central foi encerrada");
+                        if (dados.est[i].usado) {    // o envia_estafeta pode tê-lo removido
+                                close(dados.est[i].fd);
+                                dados.est[i].usado = 0;
+                        }
+                }
+        }
+        pthread_mutex_unlock(dados.mutex);
+
+        close(dados.pipe_c2t[1]);
         kill(pid, SIGTERM);
 
         while (waitpid(pid, &retproc, 0) == -1 && errno == EINTR)
@@ -247,10 +480,11 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
         else if (WIFSIGNALED(retproc))
                 printf("Tarifador terminado pelo sinal %d\n", WTERMSIG(retproc));
 
-        close(pipe_t2c[0]);
-        
-        
+        close(dados.pipe_t2c[0]);
+        close(dados.fd_central);
+        unlink(central_pipe);
         unlink(FICHEIRO_TMP);
 
+        pthread_mutex_destroy(&mutex);
         return 0;
 }
