@@ -49,6 +49,7 @@ typedef struct
     double peso, valor;
     int estado; //POR_ATRIBUIR ou EM_CURSO
     time_t fim_prazo;
+    int tempo_restante; // guarda os segundos que faltavam quando foi aceite
     int estafeta; //índice em est[, se em curso]
 } Pedido;
 
@@ -57,6 +58,7 @@ typedef struct
     Config cfg;
     Stats estatisticas;
     Estafeta est[LIMITE_ESTAFETAS];
+    Pedido ped[LIMITE_PEDIDOS + LIMITE_ESTAFETAS]; // Array para guardar todos os pedidos ativos (30 + 20)
     int pipe_c2t[2];                //central -> tarifador
     int pipe_t2c[2];                //traifador-> central
     int fd_central; //0_RDWR

@@ -58,6 +58,24 @@ void envia_estafeta(TDADOS *pdados, int i, char *tipo, char *texto){
         }
 };
 
+void anuncia_pedido(TDADOS *pdados, int idx_est, int idx_ped, time_t agora) {
+        int restante = (int)(pdados->ped[idx_ped].fim_prazo - agora);
+        char texto[TAM_TEXTO];
+        if (restante < 0) {
+                restante = 0;
+        }
+
+        snprintf(texto, sizeof(texto), "[ANUNCIO] Pedido %d: %s -> %s (%.2f kg, %.2f EUR) | Restam %ds",
+         pdados->ped[idx_ped].id,
+         pdados->ped[idx_ped].origem,
+         pdados->ped[idx_ped].destino,
+         pdados->ped[idx_ped].peso,
+         pdados->ped[idx_ped].valor,
+         restante);
+
+        envia_estafeta(pdados, idx_est, TIPO_ANUNCIO, texto);
+}
+
 void trata_pedido(TDADOS *pdados, MsgPedido *pedido){
         int id;
         char origem[TAM_NOME+1];
@@ -74,13 +92,60 @@ void trata_pedido(TDADOS *pdados, MsgPedido *pedido){
         if(tarifa(pdados, origem, destino, peso,reposta, sizeof(reposta))==-1)
                 return;
 
+        double dist, valor;
+
+        if (sscanf(reposta, "%lf %lf", &dist, &valor) != 2) {
+                printf("\nErro ao ler resposta do tarifador: %s\n", reposta);
+                return;
+        }
+        
         pthread_mutex_lock(pdados->mutex);
         pdados->estatisticas.recebidos++;
+
+        int pos = -1;
+        int por_atribuir = 0;
+
+        for (int i = 0; i < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; i++) { // Vai procurar uma vaga livre no array 
+                if (pdados->ped[i].usado == 1 && pdados->ped[i].estado == POR_ATRIBUIR) {
+                        por_atribuir++;
+                }
+                else if (pdados->ped[i].usado == 0 && pos == -1) {
+                        pos = i;
+                }
+        }
+
+        if (por_atribuir >= LIMITE_PEDIDOS || pos == -1) {
+                printf("Pedido %d foi descartado por já existirem 30 pedidos por atribuir", id);
+                pthread_mutex_unlock(pdados->mutex);
+                return;
+        }
+
+        if (pos != -1) { // Se o valor for != -1, significa que encontrou uma posição livre
+                pdados->ped[pos].usado = 1;
+                pdados->ped[pos].id = id;
+                pdados->ped[pos].peso = peso;
+                pdados->ped[pos].valor = valor;
+                strcpy(pdados->ped[pos].origem, origem);
+                strcpy(pdados->ped[pos].destino, destino);
+                pdados->ped[pos].estado = POR_ATRIBUIR;
+                pdados->ped[pos].fim_prazo = time(NULL) + pdados->cfg.prazo_aceita;
+                pdados->ped[pos].tempo_restante = pdados->cfg.prazo_aceita;
+                pdados->ped[pos].estafeta = -1;        
+        }
+
+        for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
+                if (pdados->est[i].usado == 1 && pdados->est[i].livre == 1) {
+                        anuncia_pedido(pdados, i, pos, time(NULL));
+                }
+        }
+
+
+
         pthread_mutex_unlock(pdados->mutex);
 
         printf("\n Pedido %d recebido e tarifado: %s -> %s, %.2f kg -> %s", id, origem, destino, peso, reposta);
-
 };
+
 void trata_comando(TDADOS *pdados, MsgComando *c) {
         pthread_mutex_lock(pdados->mutex);
 
@@ -92,11 +157,64 @@ void trata_comando(TDADOS *pdados, MsgComando *c) {
         if (i == -1) {
                 printf("\nComando '%s' de um estafeta desconhecido\n", c->tipo);
         }
+        else if (strcmp(c->tipo, TIPO_ACEITA) == 0) {
+                if (pdados->est[i].livre == 0) {// Verifica se o estafeta está livre
+                        envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: já tens uma entrega em curso");
+                }
+
+                else {
+                        int p = -1;
+                        for (int k = 0; k < (LIMITE_ESTAFETAS + LIMITE_PEDIDOS); k++) {
+                                if (pdados->ped[k].usado == 1 && pdados->ped[k].id == c->id) {
+                                        p = k;
+                                        break;
+                                }
+                        }
+
+                        if (p == -1) {
+                                envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: o pedido não existe.");
+                        }
+
+                        else if (pdados->ped[p].estado == EM_CURSO) {
+                                envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: o pedido já foi atribuido a outro estafeta.");
+                        }
+
+                        else if (time(NULL) >= pdados->ped[p].fim_prazo) {
+                                pdados->ped[p].usado = 0;
+                                pdados->estatisticas.expirados++;
+                                envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: o pedido já expirou.");
+                        }
+
+                        else {
+                                pdados->ped[p].estado = EM_CURSO;
+                                pdados->ped[p].estafeta = i;
+                                pdados->ped[p].tempo_restante = (int)(pdados->ped[p].fim_prazo - time(NULL));
+
+                                pdados->est[i].livre = 0;
+                                pdados->est[i].id_pedido = c->id;
+                                pdados->estatisticas.atribuidos++;
+                                printf("Pedido %d atribuído a %s\n", c->id, pdados->est[i].username);
+
+                                char texto[TAM_TEXTO];
+                                snprintf(texto, sizeof(texto), "Pedido %d atribuido! %s -> %s (%.2f EUR)",
+                                        pdados->ped[p].id,
+                                        pdados->ped[p].origem,
+                                        pdados->ped[p].destino,
+                                        pdados->ped[p].valor);
+
+                                envia_estafeta(pdados, i, TIPO_TEXTO, texto);
+                        }
+                }
+        }
+                
+
+
         else if (strcmp(c->tipo, TIPO_SAI) == 0) {
                 printf("\nEstafeta %s saiu\n", pdados->est[i].username);
                 close(pdados->est[i].fd);
                 pdados->est[i].usado = 0;
         }
+
         else {
                 char texto[TAM_TEXTO];
                 snprintf(texto, sizeof(texto), "O comando '%s' ainda não existe", c->tipo);
@@ -126,6 +244,7 @@ void regista_estafeta(TDADOS *pdados, MsgRegistoEst *registo){
                 else if(pos==-1)
                         pos=i; //primeira posição
         }
+        
         if(repetido || ligados >= pdados->cfg.max_estafetas || pos==-1){
                 //estafeta recusado
                 MsgTexto resp;
@@ -153,9 +272,16 @@ void regista_estafeta(TDADOS *pdados, MsgRegistoEst *registo){
                 e->id_pedido = -1;
                 printf("\nEstafeta %s entrou\n", registo->username);
                 envia_estafeta(pdados, pos, TIPO_TEXTO, "Registo aceite. Bem-vindo!");
-        }
-        pthread_mutex_unlock(pdados->mutex);                
+                time_t agora = time(NULL);
 
+                for (int k = 0; k < (LIMITE_PEDIDOS + LIMITE_ESTAFETAS); k++) {
+                        if (pdados->est[pos].usado == 1 && pdados->ped[k].usado == 1 && pdados->ped[k].estado == POR_ATRIBUIR && pdados->ped[k].fim_prazo > agora) {
+                                anuncia_pedido(pdados, pos, k, agora);
+                        }
+                }
+        }
+
+        pthread_mutex_unlock(pdados->mutex);                
 };
 
 
@@ -467,6 +593,7 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                         }
                 }
         }
+
         pthread_mutex_unlock(dados.mutex);
 
         close(dados.pipe_c2t[1]);
@@ -475,8 +602,9 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
         while (waitpid(pid, &retproc, 0) == -1 && errno == EINTR)
                 ;
         
-        if (WIFEXITED(retproc))
+        if (WIFEXITED(retproc)) // Para a parte de detetar os estafetas desaparecidos teriamos que ter um thread a mais na central responável por receber todos os sinais dos outros programas que depois reencaminha para para a thread que escreve no pipe dos tarifadores.
                 printf("Tarifador terminou com o código %d\n", WEXITSTATUS(retproc));
+
         else if (WIFSIGNALED(retproc))
                 printf("Tarifador terminado pelo sinal %d\n", WTERMSIG(retproc));
 
