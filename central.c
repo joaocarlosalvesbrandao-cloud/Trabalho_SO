@@ -162,6 +162,22 @@ void trata_comando(TDADOS *pdados, MsgComando *c) {
                         envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: já tens uma entrega em curso");
                 }
 
+                else if (strcmp(c->tipo, TIPO_ENTREGUE) == 0) {
+                        if (pdados->est[i].livre == 1) {
+                                envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: não tens nenhuma entrega em curso.");
+                        }
+
+                        else {
+                                for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
+                                        if (pdados->ped[k].usado == 1 && pdados->ped[k].id == pdados->est[i].id_pedido) {
+                                            double val = pdados->ped[k].valor;
+                                            pdados->est[i].entregas++;
+                                        }
+
+                                }
+                        }
+                }
+
                 else {
                         int p = -1;
                         for (int k = 0; k < (LIMITE_ESTAFETAS + LIMITE_PEDIDOS); k++) {
@@ -207,7 +223,6 @@ void trata_comando(TDADOS *pdados, MsgComando *c) {
                 }
         }
                 
-
 
         else if (strcmp(c->tipo, TIPO_SAI) == 0) {
                 printf("\nEstafeta %s saiu\n", pdados->est[i].username);
