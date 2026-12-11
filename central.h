@@ -21,7 +21,7 @@
 typedef struct {
     int  max_estafetas;                 /* MAXESTAFETAS / -m */
     int  prazo_aceita;                  /* PRAZOACEITA  / -p (segundos) */
-    char *bindir;           /* BINDIR: diretoria do tarifador */
+    char *bindir;                       /* BINDIR: diretoria do tarifador */
 } Config;
 
 typedef struct {
@@ -29,8 +29,7 @@ typedef struct {
     double valor_concluidos;            /* valor total das entregas concluídas */
 } Stats;
 
-typedef struct 
-{
+typedef struct {
     int usado;
     char username[TAM_USERNAME];
     int livre;
@@ -43,20 +42,18 @@ typedef struct
     time_t ultima_atividade; // Guarda o ultimo registo de comunicação
 } Estafeta;
 
-typedef struct 
-{
+typedef struct {
     int usado;
     int id;
     char origem[TAM_NOME], destino[TAM_NOME];
     double peso, valor;
-    int estado; //POR_ATRIBUIR ou EM_CURSO
+    int estado;                         /* POR_ATRIBUIR ou EM_CURSO */
     time_t fim_prazo;
-    int tempo_restante; // guarda os segundos que faltavam quando foi aceite
-    int estafeta; //índice em est[, se em curso]
+    int tempo_restante;                 /* guarda os segundos que faltavam quando foi aceite */
+    int estafeta;                       /* índice em est[], se em curso */
 } Pedido;
 
-typedef struct
-{
+typedef struct {
     Config cfg;
     Stats estatisticas;
     Estafeta est[LIMITE_ESTAFETAS];
@@ -69,7 +66,5 @@ typedef struct
 
     pthread_cond_t *cond;
 } TDADOS;
-
-
 
 #endif
