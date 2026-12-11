@@ -21,7 +21,7 @@
 typedef struct {
     int  max_estafetas;                 /* MAXESTAFETAS / -m */
     int  prazo_aceita;                  /* PRAZOACEITA  / -p (segundos) */
-    char *bindir;           /* BINDIR: diretoria do tarifador */
+    char *bindir;                       /* BINDIR: diretoria do tarifador */
 } Config;
 
 typedef struct {
@@ -29,43 +29,40 @@ typedef struct {
     double valor_concluidos;            /* valor total das entregas concluídas */
 } Stats;
 
-typedef struct 
-{
+typedef struct {
     int usado;
     char username[TAM_USERNAME];
     int livre;
     int entregas;
     double ganhos;
     int id_pedido;
-    char pipe[TAM_PIPE]; //NOME DO PIPE DO ESTAFETA
-    int fd; //PIPE ABERTO PARA ESCRITA
+    char pipe[TAM_PIPE];                /* NOME DO PIPE DO ESTAFETA */
+    int fd;                             /* PIPE ABERTO PARA ESCRITA */
+    time_t ultima_atividade;
 } Estafeta;
 
-typedef struct 
-{
+typedef struct {
     int usado;
     int id;
     char origem[TAM_NOME], destino[TAM_NOME];
     double peso, valor;
-    int estado; //POR_ATRIBUIR ou EM_CURSO
+    int estado;                         /* POR_ATRIBUIR ou EM_CURSO */
     time_t fim_prazo;
-    int tempo_restante; // guarda os segundos que faltavam quando foi aceite
-    int estafeta; //índice em est[, se em curso]
+    int tempo_restante;                 /* guarda os segundos que faltavam quando foi aceite */
+    int estafeta;                       /* índice em est[], se em curso */
 } Pedido;
 
-typedef struct
-{
+typedef struct {
     Config cfg;
     Stats estatisticas;
     Estafeta est[LIMITE_ESTAFETAS];
-    Pedido ped[LIMITE_PEDIDOS + LIMITE_ESTAFETAS]; // Array para guardar todos os pedidos ativos (30 + 20)
-    int pipe_c2t[2];                //central -> tarifador
-    int pipe_t2c[2];                //traifador-> central
-    int fd_central; //0_RDWR
-    int trinco; //0 continua e 1 termina
-    pthread_mutex_t *mutex; 
+    Pedido ped[LIMITE_PEDIDOS + LIMITE_ESTAFETAS];
+    int pipe_c2t[2];                    /* central -> tarifador */
+    int pipe_t2c[2];                    /* tarifador -> central */
+    int fd_central;                     /* O_RDWR */
+    int trinco;                         /* 0 continua e 1 termina */
+    pthread_mutex_t *mutex;
+    pthread_cond_t *cond;
 } TDADOS;
-
-
 
 #endif
