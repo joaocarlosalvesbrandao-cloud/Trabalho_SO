@@ -14,7 +14,6 @@
 volatile sig_atomic_t terminar = 0;
 
 void trata_sinal(int sig) {
-        (void)sig;
         terminar = 1;
 }
 
@@ -39,12 +38,12 @@ int tarifa(TDADOS *pdados, char *origem, char *destino, double peso, char *repos
                 return -1;
         }
         if (n == 0) {
-                printf("O tarifador terminou\n");
+                printf("O tarifador terminou \n");
                 return -1;
         }
         reposta[n] = '\0';
         return 0;
-}
+};
 
 void envia_estafeta(TDADOS *pdados, int i, char *tipo, char *texto) {
         MsgTexto m;
@@ -57,7 +56,7 @@ void envia_estafeta(TDADOS *pdados, int i, char *tipo, char *texto) {
                 unlink(pdados->est[i].pipe);
                 pdados->est[i].usado = 0;
         }
-}
+};
 
 void anuncia_pedido(TDADOS *pdados, int idx_est, int idx_ped, time_t agora) {
         int restante = (int)(pdados->ped[idx_ped].fim_prazo - agora);
@@ -87,7 +86,7 @@ void trata_pedido(TDADOS *pdados, MsgPedido *pedido) {
         pedido->corpo[TAM_CORPO - 1] = '\0';
 
         if (sscanf(pedido->corpo, "%d %16s %16s %lf", &id, origem, destino, &peso) != 4) {
-                printf("\nPedido com formato inválido: %s\n", pedido->corpo);
+                printf("\n Pedido com formato inválido: %s\n", pedido->corpo);
                 return;
         }
         if (tarifa(pdados, origem, destino, peso, reposta, sizeof(reposta)) == -1)
@@ -106,7 +105,7 @@ void trata_pedido(TDADOS *pdados, MsgPedido *pedido) {
         int pos = -1;
         int por_atribuir = 0;
 
-        for (int i = 0; i < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; i++) {
+        for (int i = 0; i < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; i++) { // Vai procurar uma vaga livre no array
                 if (pdados->ped[i].usado == 1 && pdados->ped[i].estado == POR_ATRIBUIR) {
                         por_atribuir++;
                 }
@@ -116,21 +115,23 @@ void trata_pedido(TDADOS *pdados, MsgPedido *pedido) {
         }
 
         if (por_atribuir >= LIMITE_PEDIDOS || pos == -1) {
-                printf("Pedido %d foi descartado por já existirem 30 pedidos por atribuir\n", id);
+                printf("Pedido %d foi descartado por já existirem 30 pedidos por atribuir", id);
                 pthread_mutex_unlock(pdados->mutex);
                 return;
         }
 
-        pdados->ped[pos].usado = 1;
-        pdados->ped[pos].id = id;
-        pdados->ped[pos].peso = peso;
-        pdados->ped[pos].valor = valor;
-        strcpy(pdados->ped[pos].origem, origem);
-        strcpy(pdados->ped[pos].destino, destino);
-        pdados->ped[pos].estado = POR_ATRIBUIR;
-        pdados->ped[pos].fim_prazo = time(NULL) + pdados->cfg.prazo_aceita;
-        pdados->ped[pos].tempo_restante = pdados->cfg.prazo_aceita;
-        pdados->ped[pos].estafeta = -1;
+        if (pos != -1) { // Se o valor for != -1, significa que encontrou uma posição livre
+                pdados->ped[pos].usado = 1;
+                pdados->ped[pos].id = id;
+                pdados->ped[pos].peso = peso;
+                pdados->ped[pos].valor = valor;
+                strcpy(pdados->ped[pos].origem, origem);
+                strcpy(pdados->ped[pos].destino, destino);
+                pdados->ped[pos].estado = POR_ATRIBUIR;
+                pdados->ped[pos].fim_prazo = time(NULL) + pdados->cfg.prazo_aceita;
+                pdados->ped[pos].tempo_restante = pdados->cfg.prazo_aceita;
+                pdados->ped[pos].estafeta = -1;
+        }
 
         for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
                 if (pdados->est[i].usado == 1 && pdados->est[i].livre == 1) {
@@ -141,19 +142,16 @@ void trata_pedido(TDADOS *pdados, MsgPedido *pedido) {
 
         pthread_cond_signal(pdados->cond);
         pthread_mutex_unlock(pdados->mutex);
-        printf("\nPedido %d recebido e tarifado: %s -> %s, %.2f kg -> %s", id, origem, destino, peso, reposta);
-}
+        printf("\n Pedido %d recebido e tarifado: %s -> %s, %.2f kg -> %s", id, origem, destino, peso, reposta);
+};
 
 void trata_comando(TDADOS *pdados, MsgComando *c) {
         pthread_mutex_lock(pdados->mutex);
 
         int i = -1;
-        for (int k = 0; k < LIMITE_ESTAFETAS; k++) {
-                if (pdados->est[k].usado && strcmp(pdados->est[k].pipe, c->pipe) == 0) {
+        for (int k = 0; k < LIMITE_ESTAFETAS; k++)
+                if (pdados->est[k].usado && strcmp(pdados->est[k].pipe, c->pipe) == 0)
                         i = k;
-                        break;
-                }
-        }
 
         if (i == -1) {
                 printf("\nComando '%s' de um estafeta desconhecido\n", c->tipo);
@@ -162,7 +160,7 @@ void trata_comando(TDADOS *pdados, MsgComando *c) {
                 pdados->est[i].ultima_atividade = time(NULL);
 
                 if (strcmp(c->tipo, TIPO_ACEITA) == 0) {
-                        if (pdados->est[i].livre == 0) {
+                        if (pdados->est[i].livre == 0) { // Verifica se o estafeta está livre
                                 envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: já tens uma entrega em curso");
                         }
                         else {
@@ -220,7 +218,7 @@ void trata_comando(TDADOS *pdados, MsgComando *c) {
 
                                                 pdados->estatisticas.concluidos++;
                                                 pdados->estatisticas.valor_concluidos += val;
-                                                printf("Pedido %d concluido por %s\n", pdados->ped[k].id, pdados->est[i].username);
+                                                printf("Pedido %d concluido por %s", pdados->ped[k].id, pdados->est[i].username);
 
                                                 pdados->ped[k].usado = 0;
                                                 char texto[TAM_TEXTO];
@@ -259,10 +257,10 @@ void trata_comando(TDADOS *pdados, MsgComando *c) {
                 else if (strcmp(c->tipo, TIPO_SAI) == 0) {
                         printf("\nEstafeta %s saiu\n", pdados->est[i].username);
                         close(pdados->est[i].fd);
-                        unlink(pdados->est[i].pipe);
+                        unlink(pdados->est[i].pipe); // apaga o named pipe do estafete quando ele sai
                         pdados->est[i].usado = 0;
 
-                        if (pdados->est[i].livre == 0) {
+                        if (pdados->est[i].livre == 0) { // Verifica se o estafeta estava ocupado
                                 for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
                                         if (pdados->ped[k].usado == 1 && pdados->ped[k].id == pdados->est[i].id_pedido) {
                                                 pdados->ped[k].usado = 0;
@@ -299,12 +297,12 @@ void regista_estafeta(TDADOS *pdados, MsgRegistoEst *registo) {
                         if (strcmp(pdados->est[i].username, registo->username) == 0)
                                 repetido = 1;
                 }
-                else if (pos == -1) {
-                        pos = i;
-                }
+                else if (pos == -1)
+                        pos = i; // primeira posição
         }
 
         if (repetido || ligados >= pdados->cfg.max_estafetas || pos == -1) {
+                // estafeta recusado
                 MsgTexto resp;
                 memset(&resp, 0, sizeof(resp));
                 strcpy(resp.tipo, TIPO_RECUSADO);
@@ -317,7 +315,8 @@ void regista_estafeta(TDADOS *pdados, MsgRegistoEst *registo) {
                 printf("\nRegisto de %s recusado: %s\n", registo->username, resp.texto);
         }
         else {
-                Estafeta *e = &pdados->est[pos];
+                // estafeta aceite
+                Estafeta *e = &pdados->est[pos]; // atalho para não repetir pdados->est[pos]
                 e->usado = 1;
                 strcpy(e->username, registo->username);
                 strcpy(e->pipe, registo->pipe);
@@ -339,9 +338,10 @@ void regista_estafeta(TDADOS *pdados, MsgRegistoEst *registo) {
         }
 
         pthread_mutex_unlock(pdados->mutex);
-}
+};
 
 void *le_central_pipe(void *dados) {
+        // ciclo de read do central_pipe
         TDADOS *pdados = (TDADOS *)dados;
 
         char tipo[TAM_TIPO];
@@ -350,12 +350,10 @@ void *le_central_pipe(void *dados) {
                         printf("\nErro na leitura do CENTRAL_PIPE\n");
                         break;
                 }
-                tipo[TAM_TIPO - 1] = '\0';
+                tipo[TAM_TIPO - 1] = '\0'; // garante o \0 antes do strcmp
 
-                if (strcmp(tipo, TIPO_ENCERRA) == 0) {
-                        pthread_mutex_lock(pdados->mutex);
+                if (strcmp(tipo, TIPO_ENCERRA) == 0) { // escrito pela central
                         pdados->trinco = 1;
-                        pthread_mutex_unlock(pdados->mutex);
                 }
                 else if (strcmp(tipo, TIPO_PEDIDO) == 0) {
                         MsgPedido pedido;
@@ -375,24 +373,19 @@ void *le_central_pipe(void *dados) {
                         read(pdados->fd_central, (char *)&comando + TAM_TIPO, sizeof(comando) - TAM_TIPO);
                         trata_comando(pdados, &comando);
                 }
-                else {
-                        printf("\nMensagem de tipo desconhecido: %s\n", tipo);
-                }
-        } while (pdados->trinco == 0);
+                else
+                        printf("\n Mensagem de tipo desconhecido: %s\n", tipo);
 
+        } while (pdados->trinco == 0);
         pthread_exit(NULL);
 }
 
 void *monitoriza_estafetas(void *dados) {
         TDADOS *pdados = (TDADOS *)dados;
 
-        while (1) {
+        while (pdados->trinco == 0) {
                 sleep(2);
                 pthread_mutex_lock(pdados->mutex);
-                if (pdados->trinco != 0) {
-                        pthread_mutex_unlock(pdados->mutex);
-                        break;
-                }
                 time_t agora = time(NULL);
 
                 for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
@@ -458,12 +451,13 @@ void *gere_prazos(void *dados) {
         pthread_exit(NULL);
 }
 
-int main(int argc, char *argv[]) {
+int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "-m" ou "-p"
+
         char msg[TAM_LINHA];
         char buf[TAM_LINHA];
 
         TDADOS dados;
-        memset(&dados, 0, sizeof(dados));
+        memset(&dados, 0, sizeof(dados)); // iniciar tudo a 0
 
         setbuf(stdout, NULL);
 
@@ -472,13 +466,13 @@ int main(int argc, char *argv[]) {
         sa.sa_handler = trata_sinal;
         sa.sa_flags = 0;
         sigaction(SIGINT, &sa, NULL);
-        sigaction(SIGTERM, &sa, NULL);
+        sigaction(SIGTERM, &sa, NULL); // para kill pid
 
-        signal(SIGPIPE, SIG_IGN);
+        signal(SIGPIPE, SIG_IGN); // ignorar sinais do pipe
 
         char *central_pipe = getenv("CENTRAL_PIPE");
         if (central_pipe == NULL) {
-                printf("Erro: a variável de ambiente CENTRAL_PIPE não está definida\n");
+                printf("Erro: a variável de ambiente CENTRAL_PIPE não está definida \n");
                 exit(1);
         }
 
@@ -493,6 +487,7 @@ int main(int argc, char *argv[]) {
         close(f);
 
         char *s;
+
         s = getenv("MAXESTAFETAS");
         dados.cfg.max_estafetas = s ? atoi(s) : DEF_MAXESTAFETAS;
 
@@ -503,21 +498,26 @@ int main(int argc, char *argv[]) {
         dados.cfg.bindir = s ? s : DEF_BINDIR;
 
         int opt;
-        while ((opt = getopt(argc, argv, "m:p:")) != -1) {
+        while ((opt = getopt(argc, argv, "m:p:")) != -1) { // getopt vai ler o que foi inserido no comando, neste caso ao iniciar o program "./central -p .... -m ....""
+                                                           // ele vai ler e ver se existe essas letras (m, p), os ":" a separar é para ler logo o que está a seguir dessa letra
+                                                           // guardando isso na variavel optarg (variável default e automática da biblioteca "unistd.h")
+                                                           // A função getopt retorna a propria letra que leu se correr bem, quando acaba de ter tudo, devolve -1
                 if (opt == 'm') {
-                        dados.cfg.max_estafetas = atoi(optarg);
+                        dados.cfg.max_estafetas = atoi(optarg); // Converte o valor que leu em string e guarda na respetiva variavel
                 }
+
                 if (opt == 'p') {
                         dados.cfg.prazo_aceita = atoi(optarg);
                 }
         }
 
+        // Namedpipe da central
         if (mkfifo(central_pipe, 0666) == -1 && errno != EEXIST) {
                 perror("Erro a criar named pipe da central");
                 unlink(FICHEIRO_TMP);
                 exit(1);
         }
-        dados.fd_central = open(central_pipe, O_RDWR);
+        dados.fd_central = open(central_pipe, O_RDWR); // não bloqueante
         if (dados.fd_central == -1) {
                 perror("Erro abrir o named pipe da central");
                 unlink(central_pipe);
@@ -525,14 +525,14 @@ int main(int argc, char *argv[]) {
                 exit(1);
         }
 
-        if (pipe(dados.pipe_c2t) == -1) {
+        if (pipe(dados.pipe_c2t) == -1) { // pipe(.....), cria o pipe (central -> tarifador)
                 perror("Erro ao criar o pipe para o tarifador");
                 close(dados.fd_central);
                 unlink(central_pipe);
                 unlink(FICHEIRO_TMP);
                 exit(1);
         }
-        if (pipe(dados.pipe_t2c) == -1) {
+        if (pipe(dados.pipe_t2c) == -1) { // pipe(....), cria o pipe (tarifador -> central)
                 perror("Erro ao criar o pipe de rececao do tarifador");
                 close(dados.pipe_c2t[0]);
                 close(dados.pipe_c2t[1]);
@@ -548,8 +548,10 @@ int main(int argc, char *argv[]) {
                 perror("erro no fork");
                 close(dados.pipe_c2t[0]);
                 close(dados.pipe_c2t[1]);
+
                 close(dados.pipe_t2c[0]);
                 close(dados.pipe_t2c[1]);
+
                 close(dados.fd_central);
                 unlink(central_pipe);
                 unlink(FICHEIRO_TMP);
@@ -559,15 +561,19 @@ int main(int argc, char *argv[]) {
         char caminho_tarifador[TAM_CAMINHO];
         snprintf(caminho_tarifador, sizeof(caminho_tarifador), "%s/%s", dados.cfg.bindir, NOME_TARIFADOR);
         if (pid == 0) {
-                signal(SIGINT, SIG_IGN);
+                // filho
+                signal(SIGINT, SIG_IGN); // Ignorar o ctr c no tarifador
+
                 signal(SIGPIPE, SIG_DFL);
                 close(dados.fd_central);
 
+                // substituição Stdin
                 close(0);
                 dup(dados.pipe_c2t[0]);
                 close(dados.pipe_c2t[0]);
                 close(dados.pipe_c2t[1]);
 
+                // substituição Stdout
                 close(1);
                 dup(dados.pipe_t2c[1]);
                 close(dados.pipe_t2c[0]);
@@ -577,20 +583,19 @@ int main(int argc, char *argv[]) {
                 perror("erro no exec do tarifador");
                 exit(1);
         }
+        // Fechar os pipes criados para o filho
+        close(dados.pipe_c2t[0]); // fechar porque o pai não vai ler
+        close(dados.pipe_t2c[1]); // Fechar porque o pai não vai escrever
 
-        close(dados.pipe_c2t[0]);
-        close(dados.pipe_t2c[1]);
-
+        // bloquear os sinais SIGINT e SIGTERM para a thread que irá receber as mensagens do namepipeCentral
         sigset_t sinais;
         sigemptyset(&sinais);
         sigaddset(&sinais, SIGINT);
         sigaddset(&sinais, SIGTERM);
-        pthread_sigmask(SIG_BLOCK, &sinais, NULL);
-
+        pthread_sigmask(SIG_BLOCK, &sinais, NULL); // herdar o bloqueio de sinais
         pthread_mutex_t mutex;
         pthread_mutex_init(&mutex, NULL);
         dados.mutex = &mutex;
-
         pthread_cond_t cond;
         pthread_cond_init(&cond, NULL);
         dados.cond = &cond;
@@ -603,7 +608,7 @@ int main(int argc, char *argv[]) {
         int mon_ok = (pthread_create(&thread_mon, NULL, monitoriza_estafetas, &dados) == 0);
         int prazos_ok = (pthread_create(&thread_prazos, NULL, gere_prazos, &dados) == 0);
 
-        pthread_sigmask(SIG_UNBLOCK, &sinais, NULL);
+        pthread_sigmask(SIG_UNBLOCK, &sinais, NULL); // a thread principal volta a receber sinais
         if (!thread_ok || !mon_ok || !prazos_ok) {
                 printf("Erro ao criar as threads da central\n");
                 terminar = 1;
@@ -611,11 +616,13 @@ int main(int argc, char *argv[]) {
 
         while (!terminar) {
                 printf("Comando > ");
-                if (fgets(msg, sizeof(msg), stdin) == NULL)
+                if (fgets(msg, sizeof(msg), stdin) == NULL) // EOF
                         break;
 
                 char comando[50];
-                if (sscanf(msg, "%49s", comando) != 1)
+
+                // Le a partir de um array, lê msg -> comando
+                if (sscanf(msg, "%49s", comando) != 1) // Lê a primeira palavra para identificar qual o comando
                         continue;
 
                 if (strcasecmp(comando, "encerra") == 0) {
@@ -693,6 +700,7 @@ int main(int argc, char *argv[]) {
                         char destino[TAM_NOME + 1];
                         double peso;
 
+                        // Se conseguir ler os 3 elementos corretamente, o formato está correto
                         if (sscanf(msg, "%*s %16s %16s %lf", origem, destino, &peso) != 3 || peso <= 0) {
                                 printf("Erro: formato inválido!\n");
                                 printf("Uso correto: pedido <origem> <destino> <peso> (ex: pedido Lisboa Porto 15.5)\n");
@@ -706,7 +714,7 @@ int main(int argc, char *argv[]) {
                         if (tarifa(&dados, origem, destino, peso, buf, sizeof(buf)) == -1)
                                 break;
                         pthread_mutex_lock(dados.mutex);
-                        dados.estatisticas.recebidos++;
+                        dados.estatisticas.recebidos++; // Incrementa o numero do pedido
                         pthread_mutex_unlock(dados.mutex);
                         printf("Recebi: %s\n", buf);
                 }
@@ -714,7 +722,6 @@ int main(int argc, char *argv[]) {
                         printf("\nComando desconhecido\n");
                 }
         }
-
         if (terminar)
                 printf("\nSinal recebido: a encerrar a central\n");
 
@@ -738,16 +745,18 @@ int main(int argc, char *argv[]) {
                 pthread_join(thread_prazos, NULL);
         }
 
+        // 2. avisar os estafetas
         pthread_mutex_lock(dados.mutex);
         for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
                 if (dados.est[i].usado) {
                         envia_estafeta(&dados, i, TIPO_ENCERRA, "A central foi encerrada");
-                        if (dados.est[i].usado) {
+                        if (dados.est[i].usado) { // o envia_estafeta pode tê-lo removido
                                 close(dados.est[i].fd);
                                 dados.est[i].usado = 0;
                         }
                 }
         }
+
         pthread_mutex_unlock(dados.mutex);
 
         close(dados.pipe_c2t[1]);
