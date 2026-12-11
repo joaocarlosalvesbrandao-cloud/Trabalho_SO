@@ -12,22 +12,12 @@
 #define LIMITE_ESTAFETAS 20
 #define LIMITE_PEDIDOS   30
 
-/* Valores por omissão (7.2)
+// Valores por omissão (7.2)
 #define DEF_INTMIN       2
 #define DEF_INTMAX       10
 #define DEF_MAXESTAFETAS 10
 #define DEF_PRAZOACEITA  30
 #define DEF_BINDIR       "."
-*/
-
-/* Nomes das variáveis de ambiente 
-#define ENV_INTMIN       "INTMIN"
-#define ENV_INTMAX       "INTMAX"
-#define ENV_MAXESTAFETAS "MAXESTAFETAS"
-#define ENV_PRAZOACEITA  "PRAZOACEITA"
-#define ENV_BINDIR       "BINDIR"
-#define ENV_CENTRAL_PIPE "CENTRAL_PIPE"
-*/
 
 /* Identificadores de tipo (primeiros 12 bytes de TODAS as mensagens) */
 #define TIPO_PEDIDO      "pedido"       /* gerador  -> central  */
