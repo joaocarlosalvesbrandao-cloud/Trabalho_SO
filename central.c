@@ -136,13 +136,12 @@ void trata_pedido(TDADOS *pdados, MsgPedido *pedido){
         for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
                 if (pdados->est[i].usado == 1 && pdados->est[i].livre == 1) {
                         anuncia_pedido(pdados, i, pos, time(NULL));
+                        printf("\nPedido %d anunciado a %s\n", pdados->ped[pos].id, pdados->est[i].username);
                 }
         }
 
-
-
+        pthread_cond_signal(pdados->cond);
         pthread_mutex_unlock(pdados->mutex);
-
         printf("\n Pedido %d recebido e tarifado: %s -> %s, %.2f kg -> %s", id, origem, destino, peso, reposta);
 };
 
@@ -157,83 +156,134 @@ void trata_comando(TDADOS *pdados, MsgComando *c) {
         if (i == -1) {
                 printf("\nComando '%s' de um estafeta desconhecido\n", c->tipo);
         }
-        else if (strcmp(c->tipo, TIPO_ACEITA) == 0) {
-                if (pdados->est[i].livre == 0) {// Verifica se o estafeta está livre
-                        envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: já tens uma entrega em curso");
+        else {
+                pdados->est[i].ultima_atividade = time(NULL);
+
+                if (strcmp(c->tipo, TIPO_ACEITA) == 0) {
+                        if (pdados->est[i].livre == 0) {// Verifica se o estafeta está livre
+                                envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: já tens uma entrega em curso");
+                        }
+                        else {
+                                int p = -1;
+                                for (int k = 0; k < (LIMITE_ESTAFETAS + LIMITE_PEDIDOS); k++) {
+                                        if (pdados->ped[k].usado == 1 && pdados->ped[k].id == c->id) {
+                                                p = k;
+                                                break;
+                                        }
+                                }
+
+                                if (p == -1) {
+                                        envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: o pedido não existe.");
+                                }
+
+                                else if (pdados->ped[p].estado == EM_CURSO) {
+                                        envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: o pedido já foi atribuido a outro estafeta.");
+                                }
+
+                                else if (time(NULL) >= pdados->ped[p].fim_prazo) {
+                                        pdados->ped[p].usado = 0;
+                                        pdados->estatisticas.expirados++;
+                                        envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: o pedido já expirou.");
+                                }
+
+                                else {
+                                        pdados->ped[p].estado = EM_CURSO;
+                                        pdados->ped[p].estafeta = i;
+                                        pdados->ped[p].tempo_restante = (int)(pdados->ped[p].fim_prazo - time(NULL));
+
+                                        pdados->est[i].livre = 0;
+                                        pdados->est[i].id_pedido = c->id;
+                                        pdados->estatisticas.atribuidos++;
+                                        printf("Pedido %d atribuído a %s\n", c->id, pdados->est[i].username);
+
+                                        char texto[TAM_TEXTO];
+                                        snprintf(texto, sizeof(texto), "Pedido %d atribuido! %s -> %s (%.2f EUR)",
+                                                pdados->ped[p].id,
+                                                pdados->ped[p].origem,
+                                                pdados->ped[p].destino,
+                                                pdados->ped[p].valor);
+
+                                        envia_estafeta(pdados, i, TIPO_TEXTO, texto);
+                                }
+                        }
                 }
 
                 else if (strcmp(c->tipo, TIPO_ENTREGUE) == 0) {
                         if (pdados->est[i].livre == 1) {
                                 envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: não tens nenhuma entrega em curso.");
                         }
-
                         else {
                                 for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
                                         if (pdados->ped[k].usado == 1 && pdados->ped[k].id == pdados->est[i].id_pedido) {
-                                            double val = pdados->ped[k].valor;
-                                            pdados->est[i].entregas++;
-                                        }
+                                                double val = pdados->ped[k].valor;
 
+                                                pdados->est[i].entregas++;
+                                                pdados->est[i].ganhos += val;
+
+                                                pdados->estatisticas.concluidos++;
+                                                pdados->estatisticas.valor_concluidos += val;
+                                                printf("Pedido %d concluido por %s", pdados->ped[k].id, pdados->est[i].username);
+
+                                                pdados->ped[k].usado = 0;
+                                                char texto[TAM_TEXTO];
+                                                snprintf(texto, sizeof(texto), "Entrega %d concluida! Valor: %.2f EUR", pdados->ped[k].id, val);
+                                                envia_estafeta(pdados, i, TIPO_TEXTO, texto);
+                                                break;
+                                        }
+                                }
+                                pdados->est[i].livre = 1;
+                                pdados->est[i].id_pedido = -1;
+                        }
+                }
+
+                else if (strcmp(c->tipo, TIPO_ESTADO) == 0) {
+                        if(pdados->est[i].livre == 1) {
+                                envia_estafeta(pdados, i, TIPO_TEXTO, "Estado: Livre");
+                        }
+                        else {
+                                for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
+                                        if (pdados->ped[k].usado == 1 && pdados->ped[k].id == pdados->est[i].id_pedido) {
+                                                char texto[TAM_TEXTO];
+                                                snprintf(texto, sizeof(texto), "ID: %d\nOrigem: %s\nDestino: %s\nPeso: %.2f\nValor: %.2f\n",
+                                                        pdados->ped[k].id, pdados->ped[k].origem, pdados->ped[k].destino, pdados->ped[k].peso, pdados->ped[k].valor);
+                                                envia_estafeta(pdados, i, TIPO_TEXTO, texto);
+                                                break;
+                                        }
+                                }
+                        }
+                }
+
+                else if (strcmp(c->tipo, TIPO_GANHOS) == 0) {
+                        char texto[TAM_TEXTO];
+                        snprintf(texto, sizeof(texto), "Entregas concluidas: %d | Total ganho: %.2f EUR",
+                                        pdados->est[i].entregas,
+                                        pdados->est[i].ganhos);
+                        envia_estafeta(pdados, i, TIPO_TEXTO, texto);
+                }
+
+                else if (strcmp(c->tipo, TIPO_SAI) == 0) {
+                        printf("\nEstafeta %s saiu\n", pdados->est[i].username);
+                        close(pdados->est[i].fd);
+                        unlink(pdados->est[i].pipe); // apaga o named pipe do estafete quando ele sai
+                        pdados->est[i].usado = 0;
+
+                        if (pdados->est[i].livre == 0) { // Verifica se o estafeta estava ocupado
+                                for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
+                                        if (pdados->ped[k].usado == 1 && pdados->ped[k].id == pdados->est[i].id_pedido) {
+                                                pdados->ped[k].usado = 0;
+                                                pdados->estatisticas.perdidos++;
+                                                printf("\nPedido %d perdido (estafeta %s saiu)\n", pdados->ped[k].id, pdados->est[i].username);
+                                                break;
+                                        }
                                 }
                         }
                 }
 
                 else {
-                        int p = -1;
-                        for (int k = 0; k < (LIMITE_ESTAFETAS + LIMITE_PEDIDOS); k++) {
-                                if (pdados->ped[k].usado == 1 && pdados->ped[k].id == c->id) {
-                                        p = k;
-                                        break;
-                                }
-                        }
-
-                        if (p == -1) {
-                                envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: o pedido não existe.");
-                        }
-
-                        else if (pdados->ped[p].estado == EM_CURSO) {
-                                envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: o pedido já foi atribuido a outro estafeta.");
-                        }
-
-                        else if (time(NULL) >= pdados->ped[p].fim_prazo) {
-                                pdados->ped[p].usado = 0;
-                                pdados->estatisticas.expirados++;
-                                envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: o pedido já expirou.");
-                        }
-
-                        else {
-                                pdados->ped[p].estado = EM_CURSO;
-                                pdados->ped[p].estafeta = i;
-                                pdados->ped[p].tempo_restante = (int)(pdados->ped[p].fim_prazo - time(NULL));
-
-                                pdados->est[i].livre = 0;
-                                pdados->est[i].id_pedido = c->id;
-                                pdados->estatisticas.atribuidos++;
-                                printf("Pedido %d atribuído a %s\n", c->id, pdados->est[i].username);
-
-                                char texto[TAM_TEXTO];
-                                snprintf(texto, sizeof(texto), "Pedido %d atribuido! %s -> %s (%.2f EUR)",
-                                        pdados->ped[p].id,
-                                        pdados->ped[p].origem,
-                                        pdados->ped[p].destino,
-                                        pdados->ped[p].valor);
-
-                                envia_estafeta(pdados, i, TIPO_TEXTO, texto);
-                        }
+                        char texto[TAM_TEXTO];
+                        snprintf(texto, sizeof(texto), "O comando '%s' ainda não existe", c->tipo);
+                        envia_estafeta(pdados, i, TIPO_TEXTO, texto);
                 }
-        }
-                
-
-        else if (strcmp(c->tipo, TIPO_SAI) == 0) {
-                printf("\nEstafeta %s saiu\n", pdados->est[i].username);
-                close(pdados->est[i].fd);
-                pdados->est[i].usado = 0;
-        }
-
-        else {
-                char texto[TAM_TEXTO];
-                snprintf(texto, sizeof(texto), "O comando '%s' ainda não existe", c->tipo);
-                envia_estafeta(pdados, i, TIPO_TEXTO, texto);
         }
 
         pthread_mutex_unlock(pdados->mutex);
@@ -285,6 +335,7 @@ void regista_estafeta(TDADOS *pdados, MsgRegistoEst *registo){
                 e->entregas = 0;
                 e->ganhos = 0;
                 e->id_pedido = -1;
+                e->ultima_atividade = time(NULL);
                 printf("\nEstafeta %s entrou\n", registo->username);
                 envia_estafeta(pdados, pos, TIPO_TEXTO, "Registo aceite. Bem-vindo!");
                 time_t agora = time(NULL);
@@ -340,6 +391,77 @@ void *le_central_pipe(void *dados){
                 
         }
         while(pdados->trinco == 0);
+        pthread_exit(NULL);
+}
+
+void *monitoriza_estafetas(void *dados) {
+        TDADOS *pdados = (TDADOS *)dados;
+
+        while (pdados->trinco == 0) {
+                sleep(2);
+                pthread_mutex_lock(pdados->mutex);
+                time_t agora = time(NULL);
+
+                for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
+                        if (pdados->est[i].usado == 1 && (agora - pdados->est[i].ultima_atividade) >= 10) {
+                                printf("\nEstafeta %s desapareceu (timeout 10s)\n", pdados->est[i].username);
+
+                                if (pdados->est[i].livre == 0) {
+                                        for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
+                                                if (pdados->ped[k].usado == 1 && pdados->ped[k].id == pdados->est[i].id_pedido) {
+                                                        pdados->ped[k].usado = 0;
+                                                        pdados->estatisticas.perdidos++;
+                                                        printf("Pedido %d dado como perdido\n", pdados->ped[k].id);
+                                                        break;
+                                                }
+                                        }
+                                }
+
+                                close(pdados->est[i].fd);
+                                unlink(pdados->est[i].pipe);
+                                pdados->est[i].usado = 0;
+                        }
+                }
+                pthread_mutex_unlock(pdados->mutex);
+        }
+        pthread_exit(NULL);
+}
+
+void *gere_prazos(void *dados) {
+        TDADOS *pdados = (TDADOS *)dados;
+
+        pthread_mutex_lock(pdados->mutex);
+        while (pdados->trinco == 0) {
+                time_t agora = time(NULL);
+                time_t menor_prazo = 0;
+
+                for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
+                        if (pdados->ped[k].usado == 1 && pdados->ped[k].estado == POR_ATRIBUIR) {
+                                if (agora >= pdados->ped[k].fim_prazo) {
+                                        pdados->ped[k].usado = 0;
+                                        pdados->estatisticas.expirados++;
+                                        printf("\nPedido %d expirou (nao foi aceite a tempo)\n", pdados->ped[k].id);
+                                }
+                                else if (menor_prazo == 0 || pdados->ped[k].fim_prazo < menor_prazo) {
+                                        menor_prazo = pdados->ped[k].fim_prazo;
+                                }
+                        }
+                }
+
+                if (pdados->trinco != 0)
+                        break;
+
+                if (menor_prazo == 0) {
+                        pthread_cond_wait(pdados->cond, pdados->mutex);
+                }
+                else {
+                        struct timespec ts;
+                        ts.tv_sec = menor_prazo;
+                        ts.tv_nsec = 0;
+                        pthread_cond_timedwait(pdados->cond, pdados->mutex, &ts);
+                }
+        }
+        pthread_mutex_unlock(pdados->mutex);
         pthread_exit(NULL);
 }
 
@@ -501,15 +623,23 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
         pthread_mutex_t mutex;
         pthread_mutex_init(&mutex, NULL);
         dados.mutex = &mutex;
+        pthread_cond_t cond;
+        pthread_cond_init(&cond, NULL);
+        dados.cond = &cond;
         
-        pthread_t thread_pipe;//identificador unico da thread
+        pthread_t thread_pipe;
+        pthread_t thread_mon;
+        pthread_t thread_prazos;
 
-        int thread_ok = (pthread_create(&thread_pipe, NULL, le_central_pipe, &dados)==0);
+        int thread_ok = (pthread_create(&thread_pipe, NULL, le_central_pipe, &dados) == 0);
+        int mon_ok = (pthread_create(&thread_mon, NULL, monitoriza_estafetas, &dados) == 0);
+        int prazos_ok = (pthread_create(&thread_prazos, NULL, gere_prazos, &dados) == 0);
+
         pthread_sigmask(SIG_UNBLOCK, &sinais, NULL); //a thread principal volta a receber sinais
-        if(!thread_ok){
-                printf("Erro ao criar a thread do Central_pipe\n");
-                terminar = 1; //encerramento da thread
-        }       
+        if(!thread_ok || !mon_ok || !prazos_ok){
+                printf("Erro ao criar as threads da central\n");
+                terminar = 1;
+        }
 
         while (!terminar)
         {
@@ -540,18 +670,60 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                         pthread_mutex_unlock(dados.mutex);
                 }
 
-
-                // Comandos ainda não existentes 
-                else if (strcasecmp(comando, "estafetas") == 0 ||
-                                strcasecmp(comando, "pedidos") == 0){
-                                printf("O comando '%s' ainda não existe\n", comando);
+                else if (strcasecmp(comando, "estafetas") == 0) {
+                   pthread_mutex_lock(dados.mutex);
+                   int cont = 0;
+                   for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
+                           if (dados.est[i].usado == 1) {
+                                   cont++;
+                                   if (dados.est[i].livre == 1)
+                                           printf("- %s | Livre | Entregas: %d | Ganhos: %.2f EUR\n",
+                                                  dados.est[i].username, dados.est[i].entregas, dados.est[i].ganhos);
+                                   else
+                                           printf("- %s | Ocupado (Pedido %d) | Entregas: %d | Ganhos: %.2f EUR\n",
+                                                  dados.est[i].username, dados.est[i].id_pedido, dados.est[i].entregas, dados.est[i].ganhos);
+                           }
+                   }
+                   if (cont == 0)
+                           printf("Nao existem estafetas ligados.\n");
+                   pthread_mutex_unlock(dados.mutex);
                 }
-                else if(strcasecmp(comando, "prazo")==0){
+
+                else if (strcasecmp(comando, "pedidos") == 0) {
+                        pthread_mutex_lock(dados.mutex);
+                        int cont = 0;
+                        time_t agora = time(NULL);
+                        for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
+                                if (dados.ped[k].usado == 1) {
+                                        cont++;
+                                        if (dados.ped[k].estado == POR_ATRIBUIR) {
+                                                int restante = (int)(dados.ped[k].fim_prazo - agora);
+                                                if (restante < 0) restante = 0;
+                                                printf("- Pedido %d: %s -> %s (%.2f kg, %.2f EUR) | Por atribuir | Restam %ds\n",
+                                                       dados.ped[k].id, dados.ped[k].origem, dados.ped[k].destino,
+                                                       dados.ped[k].peso, dados.ped[k].valor, restante);
+                                        }
+                                        else {
+                                                printf("- Pedido %d: %s -> %s (%.2f kg, %.2f EUR) | Em curso (Estafeta: %s)\n",
+                                                       dados.ped[k].id, dados.ped[k].origem, dados.ped[k].destino,
+                                                       dados.ped[k].peso, dados.ped[k].valor,
+                                                       dados.est[dados.ped[k].estafeta].username);
+                                        }
+                                }
+                        }
+                        if (cont == 0)
+                                printf("Nao existem pedidos ativos.\n");
+                        pthread_mutex_unlock(dados.mutex);
+                }
+
+               else if(strcasecmp(comando, "prazo")==0){
                         int n;
                         if(sscanf(msg, "%*s %d", &n) != 1 || n<=0)
                                 printf("Uso correto: prazo (n>0)\n");
                         else{
+                                pthread_mutex_lock(dados.mutex);
                                 dados.cfg.prazo_aceita = n;
+                                pthread_mutex_unlock(dados.mutex);
                                 printf("Prazo de aceitação: %d segundos\n", n);
                         }
                 }
@@ -590,11 +762,23 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                 printf("\nSinal recebido: a encerrar a central\n");
 
         if (thread_ok) {
-                char tipo[TAM_TIPO];
-                memset(tipo, 0, sizeof(tipo));
-                strcpy(tipo, TIPO_ENCERRA);
-                write(dados.fd_central, tipo, TAM_TIPO);
-                pthread_join(thread_pipe, NULL);
+           char tipo[TAM_TIPO];
+           memset(tipo, 0, sizeof(tipo));
+           strcpy(tipo, TIPO_ENCERRA);
+           write(dados.fd_central, tipo, TAM_TIPO);
+           pthread_join(thread_pipe, NULL);
+        }
+
+        pthread_mutex_lock(dados.mutex);
+        dados.trinco = 1;
+        pthread_cond_broadcast(dados.cond);
+        pthread_mutex_unlock(dados.mutex);
+
+        if (mon_ok) {
+                pthread_join(thread_mon, NULL);
+        }
+        if (prazos_ok) {
+                pthread_join(thread_prazos, NULL);
         }
 
         // 2. avisar os estafetas
@@ -629,5 +813,6 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
         unlink(FICHEIRO_TMP);
 
         pthread_mutex_destroy(&mutex);
+        pthread_cond_destroy(&cond);
         return 0;
 }

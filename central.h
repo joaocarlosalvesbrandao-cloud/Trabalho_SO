@@ -39,6 +39,8 @@ typedef struct
     int id_pedido;
     char pipe[TAM_PIPE]; //NOME DO PIPE DO ESTAFETA
     int fd; //PIPE ABERTO PARA ESCRITA
+
+    time_t ultima_atividade; // Guarda o ultimo registo de comunicação
 } Estafeta;
 
 typedef struct 
@@ -64,6 +66,8 @@ typedef struct
     int fd_central; //0_RDWR
     int trinco; //0 continua e 1 termina
     pthread_mutex_t *mutex; 
+
+    pthread_cond_t *cond;
 } TDADOS;
 
 
