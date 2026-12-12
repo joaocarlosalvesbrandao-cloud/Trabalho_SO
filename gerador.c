@@ -52,7 +52,7 @@ int main(int argc, char *argv[]) {
     }
 
     else {
-        intmax = DEF_INTMIN;
+        intmax = DEF_INTMAX;
     }
 
     if (intmin <= 0 || intmax < intmin) {
@@ -61,14 +61,11 @@ int main(int argc, char *argv[]) {
     }
 
     // 3. Verificar se a central está em execução e abrir o pipe
-    if (access(central_pipe, F_OK) != 0) {  // F_OK flag para verificar se o  ficheiro do named pipe existe
-        printf("Erro: a central não está em execução\n");
-        exit(1);
-    }
-
-    int fd_central = open(central_pipe, O_WRONLY);
+    // Com O_NONBLOCK o open não fica à espera: falha logo se o pipe não existir (central terminou)
+    // ou se ninguém o estiver a ler (central morta, pipe velho)
+    int fd_central = open(central_pipe, O_WRONLY | O_NONBLOCK);
     if (fd_central == -1) {
-        perror("Erro ao abrir o pipe da central");
+        printf("Erro: a central não está em execução\n");
         exit(1);
     }
 

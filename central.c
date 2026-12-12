@@ -45,17 +45,59 @@ int tarifa(TDADOS *pdados, char *origem, char *destino, double peso, char *repos
         return 0;
 };
 
+void anuncia_a_livres(TDADOS *pdados, int idx_ped); // definida mais abaixo (precisa do envia_estafeta)
+
+// Remove um estafeta (chamar com o mutex trancado).
+// ordeira = 1: o estafeta saiu com o comando "sai"; a entrega em curso volta a ser anunciada
+//              com o prazo que restava quando foi aceite.
+// ordeira = 0: o estafeta desapareceu; a entrega em curso é dada como perdida.
+void remove_estafeta(TDADOS *pdados, int i, int ordeira) {
+        int k_devolvido = -1; // pedido que volta a ser anunciado (se houver)
+
+        if (ordeira)
+                printf("\nEstafeta %s saiu\n", pdados->est[i].username);
+        else
+                printf("\nEstafeta %s desapareceu\n", pdados->est[i].username);
+
+        if (pdados->est[i].livre == 0) {
+                for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
+                        if (pdados->ped[k].usado == 1 && pdados->ped[k].id == pdados->est[i].id_pedido) {
+                                if (ordeira) {
+                                        pdados->ped[k].estado = POR_ATRIBUIR;
+                                        pdados->ped[k].estafeta = -1;
+                                        pdados->ped[k].fim_prazo = time(NULL) + pdados->ped[k].tempo_restante;
+                                        pdados->estatisticas.atribuidos--; // deixa de estar atribuído; conta outra vez se for aceite de novo
+                                        k_devolvido = k;
+                                }
+                                else {
+                                        pdados->ped[k].usado = 0;
+                                        pdados->estatisticas.perdidos++;
+                                        printf("Pedido %d dado como perdido\n", pdados->ped[k].id);
+                                }
+                                break;
+                        }
+                }
+        }
+
+        close(pdados->est[i].fd);
+        unlink(pdados->est[i].pipe);
+        pdados->est[i].usado = 0;
+
+        if (k_devolvido != -1) {
+                printf("Pedido %d volta a ser anunciado (restam %ds)\n", pdados->ped[k_devolvido].id, pdados->ped[k_devolvido].tempo_restante);
+                anuncia_a_livres(pdados, k_devolvido);
+                pthread_cond_signal(pdados->cond); // o prazo deste pedido pode ser o mais próximo
+        }
+}
+
+// Envia uma mensagem ao estafeta. Se o write falhar (EPIPE), o estafeta já não existe.
 void envia_estafeta(TDADOS *pdados, int i, char *tipo, char *texto) {
         MsgTexto m;
         memset(&m, 0, sizeof(m));
         strcpy(m.tipo, tipo);
         snprintf(m.texto, sizeof(m.texto), "%s", texto);
-        if (write(pdados->est[i].fd, &m, sizeof(m)) == -1) {
-                printf("\nEstafeta %s desapareceu\n", pdados->est[i].username);
-                close(pdados->est[i].fd);
-                unlink(pdados->est[i].pipe);
-                pdados->est[i].usado = 0;
-        }
+        if (write(pdados->est[i].fd, &m, sizeof(m)) == -1)
+                remove_estafeta(pdados, i, 0);
 };
 
 void anuncia_pedido(TDADOS *pdados, int idx_est, int idx_ped, time_t agora) {
@@ -74,6 +116,16 @@ void anuncia_pedido(TDADOS *pdados, int idx_est, int idx_ped, time_t agora) {
                  restante);
 
         envia_estafeta(pdados, idx_est, TIPO_ANUNCIO, texto);
+}
+
+// Anuncia o pedido idx_ped a todos os estafetas livres (chamar com o mutex trancado)
+void anuncia_a_livres(TDADOS *pdados, int idx_ped) {
+        for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
+                if (pdados->est[i].usado == 1 && pdados->est[i].livre == 1) {
+                        anuncia_pedido(pdados, i, idx_ped, time(NULL));
+                        printf("\nPedido %d anunciado a %s\n", pdados->ped[idx_ped].id, pdados->est[i].username);
+                }
+        }
 }
 
 void trata_pedido(TDADOS *pdados, MsgPedido *pedido) {
@@ -133,12 +185,7 @@ void trata_pedido(TDADOS *pdados, MsgPedido *pedido) {
                 pdados->ped[pos].estafeta = -1;
         }
 
-        for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
-                if (pdados->est[i].usado == 1 && pdados->est[i].livre == 1) {
-                        anuncia_pedido(pdados, i, pos, time(NULL));
-                        printf("\nPedido %d anunciado a %s\n", pdados->ped[pos].id, pdados->est[i].username);
-                }
-        }
+        anuncia_a_livres(pdados, pos);
 
         pthread_cond_signal(pdados->cond);
         pthread_mutex_unlock(pdados->mutex);
@@ -157,8 +204,6 @@ void trata_comando(TDADOS *pdados, MsgComando *c) {
                 printf("\nComando '%s' de um estafeta desconhecido\n", c->tipo);
         }
         else {
-                pdados->est[i].ultima_atividade = time(NULL);
-
                 if (strcmp(c->tipo, TIPO_ACEITA) == 0) {
                         if (pdados->est[i].livre == 0) { // Verifica se o estafeta está livre
                                 envia_estafeta(pdados, i, TIPO_TEXTO, "Erro: já tens uma entrega em curso");
@@ -255,21 +300,7 @@ void trata_comando(TDADOS *pdados, MsgComando *c) {
                         envia_estafeta(pdados, i, TIPO_TEXTO, texto);
                 }
                 else if (strcmp(c->tipo, TIPO_SAI) == 0) {
-                        printf("\nEstafeta %s saiu\n", pdados->est[i].username);
-                        close(pdados->est[i].fd);
-                        unlink(pdados->est[i].pipe); // apaga o named pipe do estafete quando ele sai
-                        pdados->est[i].usado = 0;
-
-                        if (pdados->est[i].livre == 0) { // Verifica se o estafeta estava ocupado
-                                for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
-                                        if (pdados->ped[k].usado == 1 && pdados->ped[k].id == pdados->est[i].id_pedido) {
-                                                pdados->ped[k].usado = 0;
-                                                pdados->estatisticas.perdidos++;
-                                                printf("\nPedido %d perdido (estafeta %s saiu)\n", pdados->ped[k].id, pdados->est[i].username);
-                                                break;
-                                        }
-                                }
-                        }
+                        remove_estafeta(pdados, i, 1);
                 }
                 else {
                         char texto[TAM_TEXTO];
@@ -325,7 +356,6 @@ void regista_estafeta(TDADOS *pdados, MsgRegistoEst *registo) {
                 e->entregas = 0;
                 e->ganhos = 0;
                 e->id_pedido = -1;
-                e->ultima_atividade = time(NULL);
                 printf("\nEstafeta %s entrou\n", registo->username);
                 envia_estafeta(pdados, pos, TIPO_TEXTO, "Registo aceite. Bem-vindo!");
                 time_t agora = time(NULL);
@@ -383,30 +413,16 @@ void *le_central_pipe(void *dados) {
 void *monitoriza_estafetas(void *dados) {
         TDADOS *pdados = (TDADOS *)dados;
 
+        // De PERIODO_PING em PERIODO_PING segundos escreve um ping no pipe de cada estafeta.
+        // Se o estafeta morreu, ninguém tem o pipe aberto para leitura e o write falha (EPIPE):
+        // o envia_estafeta remove-o e dá a sua entrega como perdida.
         while (pdados->trinco == 0) {
-                sleep(2);
+                sleep(PERIODO_PING);
                 pthread_mutex_lock(pdados->mutex);
-                time_t agora = time(NULL);
 
                 for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
-                        if (pdados->est[i].usado == 1 && (agora - pdados->est[i].ultima_atividade) >= 10) {
-                                printf("\nEstafeta %s desapareceu (timeout 10s)\n", pdados->est[i].username);
-
-                                if (pdados->est[i].livre == 0) {
-                                        for (int k = 0; k < LIMITE_ESTAFETAS + LIMITE_PEDIDOS; k++) {
-                                                if (pdados->ped[k].usado == 1 && pdados->ped[k].id == pdados->est[i].id_pedido) {
-                                                        pdados->ped[k].usado = 0;
-                                                        pdados->estatisticas.perdidos++;
-                                                        printf("Pedido %d dado como perdido\n", pdados->ped[k].id);
-                                                        break;
-                                                }
-                                        }
-                                }
-
-                                close(pdados->est[i].fd);
-                                unlink(pdados->est[i].pipe);
-                                pdados->est[i].usado = 0;
-                        }
+                        if (pdados->est[i].usado == 1)
+                                envia_estafeta(pdados, i, TIPO_PING, "");
                 }
                 pthread_mutex_unlock(pdados->mutex);
         }
@@ -477,11 +493,22 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
         }
 
         int f = open(FICHEIRO_TMP, O_CREAT | O_EXCL | O_RDWR, 0666);
-        if (f == -1) {
-                if (errno == EEXIST)
+        if (f == -1 && errno == EEXIST) {
+                // O ficheiro existe: há mesmo uma central a ler o CENTRAL_PIPE?
+                // Uma central viva mantém o pipe aberto para leitura, por isso este open funciona.
+                // Se ela morreu (ex.: kill -9) ninguém lê o pipe, o open falha (ENXIO) e o ficheiro é velho.
+                int teste = open(central_pipe, O_WRONLY | O_NONBLOCK);
+                if (teste != -1) {
+                        close(teste);
                         printf("A central já está em execução\n");
-                else
-                        perror("Erro na criação do ficheiro temporário");
+                        exit(1);
+                }
+                printf("O ficheiro %s é de uma central anterior que já não existe: a apagá-lo\n", FICHEIRO_TMP);
+                unlink(FICHEIRO_TMP);
+                f = open(FICHEIRO_TMP, O_CREAT | O_EXCL | O_RDWR, 0666);
+        }
+        if (f == -1) {
+                perror("Erro na criação do ficheiro temporário");
                 exit(1);
         }
         close(f);
@@ -509,6 +536,15 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                 if (opt == 'p') {
                         dados.cfg.prazo_aceita = atoi(optarg);
                 }
+        }
+
+        // Verificar o tarifador antes de criar qualquer recurso (só existe o ficheiro temporário)
+        char caminho_tarifador[TAM_CAMINHO];
+        snprintf(caminho_tarifador, sizeof(caminho_tarifador), "%s/%s", dados.cfg.bindir, NOME_TARIFADOR);
+        if (access(caminho_tarifador, X_OK) == -1) {
+                printf("Erro: não foi possível lançar o tarifador em '%s': %s\n", caminho_tarifador, strerror(errno));
+                unlink(FICHEIRO_TMP);
+                exit(1);
         }
 
         // Namedpipe da central
@@ -558,8 +594,6 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                 exit(1);
         }
 
-        char caminho_tarifador[TAM_CAMINHO];
-        snprintf(caminho_tarifador, sizeof(caminho_tarifador), "%s/%s", dados.cfg.bindir, NOME_TARIFADOR);
         if (pid == 0) {
                 // filho
                 signal(SIGINT, SIG_IGN); // Ignorar o ctr c no tarifador
@@ -625,11 +659,23 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                 if (sscanf(msg, "%49s", comando) != 1) // Lê a primeira palavra para identificar qual o comando
                         continue;
 
+                // 1 se houver mais texto a seguir ao comando (usado pelos comandos que não têm parâmetros)
+                char extra[2];
+                int tem_extra = (sscanf(msg, "%*s %1s", extra) == 1);
+
                 if (strcasecmp(comando, "encerra") == 0) {
+                        if (tem_extra) {
+                                printf("Erro: o comando encerra não tem parâmetros\n");
+                                continue;
+                        }
                         printf("A encerrar a central\n");
                         break;
                 }
                 else if (strcasecmp(comando, "stats") == 0) {
+                        if (tem_extra) {
+                                printf("Erro: o comando stats não tem parâmetros\n");
+                                continue;
+                        }
                         pthread_mutex_lock(dados.mutex);
                         printf("Estatísticas:\n");
                         printf("Encomendas recebidas: %d\n", dados.estatisticas.recebidos);
@@ -641,6 +687,10 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                         pthread_mutex_unlock(dados.mutex);
                 }
                 else if (strcasecmp(comando, "estafetas") == 0) {
+                        if (tem_extra) {
+                                printf("Erro: o comando estafetas não tem parâmetros\n");
+                                continue;
+                        }
                         pthread_mutex_lock(dados.mutex);
                         int cont = 0;
                         for (int i = 0; i < LIMITE_ESTAFETAS; i++) {
@@ -659,6 +709,10 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                         pthread_mutex_unlock(dados.mutex);
                 }
                 else if (strcasecmp(comando, "pedidos") == 0) {
+                        if (tem_extra) {
+                                printf("Erro: o comando pedidos não tem parâmetros\n");
+                                continue;
+                        }
                         pthread_mutex_lock(dados.mutex);
                         int cont = 0;
                         time_t agora = time(NULL);
@@ -686,8 +740,9 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                 }
                 else if (strcasecmp(comando, "prazo") == 0) {
                         int n;
-                        if (sscanf(msg, "%*s %d", &n) != 1 || n <= 0)
-                                printf("Uso correto: prazo (n>0)\n");
+                        // %1s no fim: se houver mais texto a seguir ao número, devolve 2 e o comando é inválido
+                        if (sscanf(msg, "%*s %d %1s", &n, extra) != 1 || n <= 0)
+                                printf("Uso correto: prazo <n> (n>0)\n");
                         else {
                                 pthread_mutex_lock(dados.mutex);
                                 dados.cfg.prazo_aceita = n;
@@ -700,8 +755,8 @@ int main(int argc, char *argv[]) { // Vai receber estes dois argumentos para o "
                         char destino[TAM_NOME + 1];
                         double peso;
 
-                        // Se conseguir ler os 3 elementos corretamente, o formato está correto
-                        if (sscanf(msg, "%*s %16s %16s %lf", origem, destino, &peso) != 3 || peso <= 0) {
+                        // Se conseguir ler os 3 elementos corretamente (e mais nada), o formato está correto
+                        if (sscanf(msg, "%*s %16s %16s %lf %1s", origem, destino, &peso, extra) != 3 || peso <= 0) {
                                 printf("Erro: formato inválido!\n");
                                 printf("Uso correto: pedido <origem> <destino> <peso> (ex: pedido Lisboa Porto 15.5)\n");
                                 continue;

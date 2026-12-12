@@ -37,10 +37,6 @@ int main(int argc, char *argv[]) {
                 printf("Erro: a variável de ambiente CENTRAL_PIPE não está definida\n");
                 exit(1);
         }
-        if (access(central_pipe, F_OK) != 0) {
-                printf("A central não está em execução\n");
-                exit(1);
-        }
 
         // 4. criar o seu pipe
         snprintf(meu_pipe, sizeof(meu_pipe), FORMATO_PIPE, getpid());
@@ -49,8 +45,9 @@ int main(int argc, char *argv[]) {
                 exit(1);
         }
 
-        // 5. abrir o pipe da central
-        int fd_central = open(central_pipe, O_WRONLY);
+        // 5. abrir o pipe da central. Com O_NONBLOCK o open não fica à espera: falha logo se o
+        //    pipe não existir (central terminou) ou se ninguém o estiver a ler (central morta, pipe velho)
+        int fd_central = open(central_pipe, O_WRONLY | O_NONBLOCK);
         if (fd_central == -1) {
                 printf("A central não está em execução\n");
                 unlink(meu_pipe);
@@ -94,9 +91,12 @@ int main(int argc, char *argv[]) {
         printf("%s\n", resp.texto);
 
         //select
+        int mostra_prompt = 1;
         while (1)
         {
-            printf("Comando > ");
+            if (mostra_prompt)
+                printf("Comando > ");
+            mostra_prompt = 1;
             fd_set fds;
             FD_ZERO(&fds);
             FD_SET(0, &fds); //TECLADO
@@ -117,6 +117,10 @@ int main(int argc, char *argv[]) {
                                 perror("Erro na leitura do pipe");
                                 break;
                         }
+                        if (strcmp(resp.tipo, TIPO_PING) == 0) {
+                                mostra_prompt = 0;   // ping da central: não imprime nada nem repete o prompt
+                                continue;
+                        }
                         printf("\n%s\n", resp.texto);
                         if (strcmp(resp.tipo, TIPO_ENCERRA) == 0)
                                 break;
@@ -133,17 +137,22 @@ int main(int argc, char *argv[]) {
 
                 MsgComando cmd;
                 memset(&cmd, 0, sizeof(cmd));
+                char extra[2];   // se houver mais texto a seguir aos parâmetros, o comando é inválido
 
                 if (strcmp(comando, TIPO_ACEITA) == 0) {
-                        if (sscanf(linha, "%*s %d", &cmd.id) != 1) {
+                        if (sscanf(linha, "%*s %d %1s", &cmd.id, extra) != 1) {
                             printf("Uso correto: aceita <id>\n");
                             continue;
                         }
-                        
+
                 }
                 else if (strcmp(comando, TIPO_ENTREGUE) != 0 && strcmp(comando, TIPO_ESTADO) != 0 &&
                         strcmp(comando, TIPO_GANHOS) != 0 && strcmp(comando, TIPO_SAI) != 0) {
                         printf("Comando desconhecido\n");
+                        continue;
+                }
+                else if (sscanf(linha, "%*s %1s", extra) == 1) {   // entregue, estado, ganhos e sai não têm parâmetros
+                        printf("Erro: o comando %s não tem parâmetros\n", comando);
                         continue;
                 }
 

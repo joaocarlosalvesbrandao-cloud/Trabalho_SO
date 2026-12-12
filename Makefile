@@ -10,5 +10,5 @@ gerador: gerador.c comum.h
 	gcc gerador.c -o gerador
 
 clean:
-	rm -f central estafeta
+	rm -f central estafeta gerador
 

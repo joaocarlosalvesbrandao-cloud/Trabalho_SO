@@ -29,6 +29,7 @@
 #define TIPO_SAI         "sai"
 #define TIPO_ANUNCIO     "anuncio"      /* central  -> estafeta */
 #define TIPO_TEXTO       "texto"
+#define TIPO_PING        "ping"         /* central  -> estafeta: só serve para detetar se o estafeta ainda existe */
 #define TIPO_ENCERRA     "encerra"
 #define TIPO_RECUSADO    "recusado" 
 

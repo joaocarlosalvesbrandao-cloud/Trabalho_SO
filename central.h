@@ -14,6 +14,7 @@
 #define NOME_TARIFADOR "tarifador"
 #define TAM_LINHA      256              /* tamanho máximo de um comando do administrador */
 #define TAM_CAMINHO    512
+#define PERIODO_PING   3                /* segundos entre pings aos estafetas (deteção em menos de 10 s) */
 
 #define POR_ATRIBUIR    0
 #define EM_CURSO        1
@@ -38,8 +39,6 @@ typedef struct {
     int id_pedido;
     char pipe[TAM_PIPE]; //NOME DO PIPE DO ESTAFETA
     int fd; //PIPE ABERTO PARA ESCRITA
-
-    time_t ultima_atividade; // Guarda o ultimo registo de comunicação
 } Estafeta;
 
 typedef struct {
